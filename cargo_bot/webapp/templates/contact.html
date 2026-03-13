@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="card">
+    <div class="title">💬 Contact Support</div>
+    <div class="subtitle">We are here to help you.</div>
+    
+    <div style="margin-bottom: 20px;">
+        <div class="input-label">Phone:</div>
+        <div style="font-weight: 600;">+992 000 00 00 00</div>
+    </div>
+    
+    <div style="margin-bottom: 20px;">
+        <div class="input-label">Telegram:</div>
+        <div style="font-weight: 600;">@cargo_support_tj</div>
+    </div>
+
+    <a href="https://t.me/cargo_support_tj" class="btn">Write to Support</a>
+</div>
+
+<a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+{% endblock %}

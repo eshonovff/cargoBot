@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="card">
+    <div class="title">➕ Add Tracking</div>
+    <div class="subtitle">Enter your tracking code from the seller.</div>
+    
+    <form action="{{ url_for('add_tracking') }}" method="POST">
+        <div class="input-group">
+            <label class="input-label">Tracking Number</label>
+            <input type="text" name="tracking_code" placeholder="e.g. YT12345678" required>
+        </div>
+        <button type="submit" class="btn">Save Tracking Code</button>
+    </form>
+</div>
+
+<a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+{% endblock %}

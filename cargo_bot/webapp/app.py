@@ -1,0 +1,37 @@
+from flask import Flask, render_template, request, jsonify
+from ..config import PRICE_PER_KG
+from ..database import get_db_connection
+
+app = Flask(__name__)
+
+@app.route('/')
+def dashboard():
+    return render_template('dashboard.html')
+
+@app.route('/tracking')
+def tracking():
+    user_id = request.args.get('user_id')
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT tracking_code, status FROM tracking_codes WHERE user_id = ?", (user_id,))
+    codes = cursor.fetchall()
+    conn.close()
+    return render_template('tracking_list.html', codes=codes)
+
+@app.route('/add_tracking', methods=['GET', 'POST'])
+def add_tracking():
+    if request.method == 'POST':
+        # Logic to save tracking code
+        pass
+    return render_template('add_tracking.html')
+
+@app.route('/calculator')
+def calculator():
+    return render_template('calculator.html', price_per_kg=PRICE_PER_KG)
+
+@app.route('/contact')
+def contact():
+    return render_template('contact.html')
+
+if __name__ == '__main__':
+    app.run(debug=True, port=5000)
