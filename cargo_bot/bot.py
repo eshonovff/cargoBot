@@ -2,7 +2,7 @@ import logging
 import re
 import time
 from functools import wraps
-from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, WebAppInfo
+from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes, ConversationHandler
 
 USER_LAST_REQUEST = {}
@@ -21,8 +21,53 @@ def rate_limit(func):
         USER_LAST_REQUEST[user_id] = now
         return await func(update, context, *args, **kwargs)
     return wrapper
+
+async def is_user_subscribed(user_id, context: ContextTypes.DEFAULT_TYPE):
+    channels = get_mandatory_channels()
+    if not channels:
+        return True, []
+    
+    unsubscribed = []
+    for ch in channels:
+        try:
+            chat_id = ch['channel_id']
+            # logging.info(f"Checking subscription for user {user_id} in chat {chat_id}")
+            member = await context.bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+            
+            # Statuses that mean the user IS in the chat
+            if member.status in ['member', 'administrator', 'creator', 'restricted']:
+                continue
+            else:
+                logging.info(f"User {user_id} NOT subscribed to {chat_id}. Status: {member.status}")
+                unsubscribed.append(ch)
+        except Exception as e:
+            # If bot is not admin or can't check - DON'T block the user, just skip this channel
+            logging.warning(f"Cannot check subscription for chat {ch['channel_id']}: {e}. Skipping.")
+    
+    return len(unsubscribed) == 0, unsubscribed
+
+def subscription_check(func):
+    @wraps(func)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args, **kwargs):
+        if not update.effective_user:
+            return await func(update, context, *args, **kwargs)
+        
+        user_id = update.effective_user.id
+        
+        # Don't check for these to avoid recursion and permit startup
+        if func.__name__ in ['check_subscription_handler', 'start']:
+            return await func(update, context, *args, **kwargs)
+
+        subscribed, unsubscribed = await is_user_subscribed(user_id, context)
+        if not subscribed:
+            # We don't import here, we use the function defined above or in global scope
+            return await check_subscription_handler(update, context)
+            
+        return await func(update, context, *args, **kwargs)
+    return wrapper
+
 from .config import TELEGRAM_TOKEN, WEBAPP_URL
-from .database import get_db_connection, init_db
+from .database import get_db_connection, init_db, get_mandatory_channels
 
 # Enable logging
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -30,7 +75,7 @@ logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s
 # Selection states
 # Selection states
 LANGUAGE, MAIN_MENU, ADD_TRACKING, CHECK_TRACKING, CALCULATOR, GET_NAME, GET_PHONE, CHANGE_LANGUAGE, SELECT_WAREHOUSE, \
-    CALC_TYPE, CALC_KG, CALC_VOLUME_L, CALC_VOLUME_W, CALC_VOLUME_H, FILTER_TRACKING = range(15)
+    CALC_TYPE, CALC_KG, CALC_VOLUME_L, CALC_VOLUME_W, CALC_VOLUME_H, FILTER_TRACKING, CHECK_SUBSCRIPTION = range(16)
 
 STATUS_MAPPING = {
     'pending': {'tj': '🕒 БОР ДАР СКЛАД ҚАБУЛ НАШУДААСТ', 'ru': '🕒 ОЖИДАЕТСЯ НА СКЛАДЕ'},
@@ -73,6 +118,28 @@ def get_keyboard(lang):
 @rate_limit
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    
+    # Check mandatory subscription
+    subscribed, unsubscribed = await is_user_subscribed(user.id, context)
+    if not subscribed:
+        msg = "Салом! Барои истифода бурдани бот, лутфан ба каналҳои зерин обуна шавед:" if not context.user_data.get('lang') or context.user_data['lang'] == 'tj' else "Привет! Чтобы использовать бот, пожалуйста, подпишитесь на следующие каналы:"
+        
+        inline_keyboard = []
+        for ch in unsubscribed:
+            inline_keyboard.append([InlineKeyboardButton(text=ch['name'], url=ch['invite_link'])])
+        
+        reply_markup = InlineKeyboardMarkup(inline_keyboard)
+        
+        button_text = "🔄 Санҷиши обуна" if not context.user_data.get('lang') or context.user_data['lang'] == 'tj' else "🔄 Проверить подписку"
+        keyboard = [[KeyboardButton(button_text)]]
+        
+        await update.message.reply_text(msg, reply_markup=reply_markup)
+        await update.message.reply_text(
+            "Пас аз обуна шудан тугмаи зерро пахш кунед:" if not context.user_data.get('lang') or context.user_data['lang'] == 'tj' else "После подписки нажмите кнопку ниже:",
+            reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        )
+        return CHECK_SUBSCRIPTION
+
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT language, name, phone FROM users WHERE telegram_id = ?", (user.id,))
@@ -88,13 +155,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return MAIN_MENU
     else:
         keyboard = [['🇹🇯 Тоҷикӣ', '🇷🇺 Русский']]
+        welcome_message = (
+            "Салом! Ин боти расмии VATAN CARGO барои муштариён мебошад.\n"
+            "Лутфан забонро интихоб кунед:\n\n"
+            "Привет! Это официальный бот VATAN CARGO для клиентов.\n"
+            "Пожалуйста, выберите язык:"
+        )
         await update.message.reply_text(
-            "Салом! Лутфан забонро интихоб кунед:\n\nПривет! Пожалуйста, выберите язык:",
+            welcome_message,
             reply_markup=ReplyKeyboardMarkup(keyboard, one_time_keyboard=True, resize_keyboard=True)
         )
         return LANGUAGE
 
 @rate_limit
+@subscription_check
 async def set_language(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = 'tj' if 'Тоҷикӣ' in text else 'ru'
@@ -113,6 +187,7 @@ async def set_language(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return GET_NAME
 
 @rate_limit
+@subscription_check
 async def get_name_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     name = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -146,6 +221,7 @@ async def get_name_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return GET_PHONE
 
 @rate_limit
+@subscription_check
 async def get_phone_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = context.user_data.get('lang', 'ru')
     user = update.effective_user
@@ -174,6 +250,36 @@ async def get_phone_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return MAIN_MENU
 
 @rate_limit
+async def check_subscription_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    subscribed, unsubscribed = await is_user_subscribed(user.id, context)
+    
+    if subscribed:
+        lang = context.user_data.get('lang', 'ru')
+        msg = "Ташаккур барои обуна! Бақайдгириро идома диҳед:" if lang == 'tj' else "Спасибо за подписку! Продолжайте регистрацию:"
+        await update.message.reply_text(msg)
+        return await start(update, context)
+    else:
+        msg = "Шумо ҳануз ба ҳамаи каналҳо обуна нашудаед. Лутфан обуна шавед:" if not context.user_data.get('lang') or context.user_data['lang'] == 'tj' else "Вы еще не подписались на все каналы. Пожалуйста, подпишитесь:"
+        
+        inline_keyboard = []
+        for ch in unsubscribed:
+            inline_keyboard.append([InlineKeyboardButton(text=ch['name'], url=ch['invite_link'])])
+        
+        reply_markup = InlineKeyboardMarkup(inline_keyboard)
+        
+        button_text = "🔄 Санҷиши обуна" if not context.user_data.get('lang') or context.user_data['lang'] == 'tj' else "🔄 Проверить подписку"
+        keyboard = [[KeyboardButton(button_text)]]
+        
+        await update.message.reply_text(msg, reply_markup=reply_markup)
+        await update.message.reply_text(
+            "Лутфан ба ҳамаи каналҳо обуна шавед ва тугмаро пахш кунед:" if not context.user_data.get('lang') or context.user_data['lang'] == 'tj' else "Пожалуйста, подпишитесь на все каналы и нажмите кнопку:",
+            reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        )
+        return CHECK_SUBSCRIPTION
+
+@rate_limit
+@subscription_check
 async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -236,6 +342,7 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return MAIN_MENU
 
 @rate_limit
+@subscription_check
 async def add_tracking_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     user_id = update.effective_user.id
@@ -293,6 +400,7 @@ async def add_tracking_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     return MAIN_MENU
 
 @rate_limit
+@subscription_check
 async def filter_tracking_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -333,6 +441,7 @@ async def filter_tracking_handler(update: Update, context: ContextTypes.DEFAULT_
         return FILTER_TRACKING
 
 @rate_limit
+@subscription_check
 async def check_tracking_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     code = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -353,6 +462,7 @@ async def check_tracking_handler(update: Update, context: ContextTypes.DEFAULT_T
     return MAIN_MENU
 
 @rate_limit
+@subscription_check
 async def calculator_type_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -375,6 +485,7 @@ async def calculator_type_handler(update: Update, context: ContextTypes.DEFAULT_
     return CALC_TYPE
 
 @rate_limit
+@subscription_check
 async def calc_kg_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -410,6 +521,7 @@ async def calc_kg_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return CALC_KG
 
 @rate_limit
+@subscription_check
 async def calc_v_length_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -431,6 +543,7 @@ async def calc_v_length_handler(update: Update, context: ContextTypes.DEFAULT_TY
         return CALC_VOLUME_L
 
 @rate_limit
+@subscription_check
 async def calc_v_width_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -451,6 +564,7 @@ async def calc_v_width_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         return CALC_VOLUME_W
 
 @rate_limit
+@subscription_check
 async def calc_v_height_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -492,6 +606,7 @@ async def calc_v_height_handler(update: Update, context: ContextTypes.DEFAULT_TY
         return CALC_VOLUME_H
 
 @rate_limit
+@subscription_check
 async def change_language_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = 'tj' if 'Тоҷикӣ' in text else 'ru'
@@ -509,6 +624,7 @@ async def change_language_handler(update: Update, context: ContextTypes.DEFAULT_
     return MAIN_MENU
 
 @rate_limit
+@subscription_check
 async def select_warehouse_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     lang = context.user_data.get('lang', 'ru')
@@ -548,6 +664,7 @@ async def main():
         entry_points=[CommandHandler('start', start)],
         states={
             LANGUAGE: [MessageHandler(filters.TEXT & ~filters.COMMAND, set_language)],
+            CHECK_SUBSCRIPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, check_subscription_handler)],
             GET_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name_handler)],
             GET_PHONE: [MessageHandler((filters.TEXT | filters.CONTACT) & ~filters.COMMAND, get_phone_handler)],
             MAIN_MENU: [MessageHandler(filters.TEXT & ~filters.COMMAND, main_menu_handler)],

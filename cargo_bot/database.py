@@ -50,6 +50,16 @@ def init_db():
     )
     ''')
 
+    # Create mandatory_channels table
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS mandatory_channels (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel_id INTEGER UNIQUE NOT NULL,
+        name TEXT,
+        invite_link TEXT
+    )
+    ''')
+    
     # Insert default prices if not already set
     cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('price_per_kg', str(PRICE_PER_KG)))
     cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('price_per_cube', str(PRICE_PER_CUBE)))
@@ -106,6 +116,32 @@ def get_all_admins():
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT telegram_id, username FROM admins")
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+def add_mandatory_channel(channel_id, name, invite_link):
+    """Add a new mandatory channel."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("INSERT OR REPLACE INTO mandatory_channels (channel_id, name, invite_link) VALUES (?, ?, ?)",
+                   (channel_id, name, invite_link))
+    conn.commit()
+    conn.close()
+
+def remove_mandatory_channel(channel_id):
+    """Remove a mandatory channel."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM mandatory_channels WHERE channel_id = ?", (channel_id,))
+    conn.commit()
+    conn.close()
+
+def get_mandatory_channels():
+    """Get all mandatory channels."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT channel_id, name, invite_link FROM mandatory_channels")
     rows = cursor.fetchall()
     conn.close()
     return rows

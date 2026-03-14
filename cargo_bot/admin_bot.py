@@ -2,7 +2,8 @@ import logging
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes, ConversationHandler
 from .config import ADMIN_BOT_TOKEN, ADMIN_IDS, SUPERADMIN_USERNAME
-from .database import get_db_connection, init_db, get_setting, set_setting, is_admin, add_admin, remove_admin, get_all_admins
+from .database import get_db_connection, init_db, get_setting, set_setting, is_admin, add_admin, remove_admin, get_all_admins, \
+    add_mandatory_channel, remove_mandatory_channel, get_mandatory_channels
 from .bot import get_display_status
 
 # Enable logging
@@ -16,6 +17,10 @@ SET_PRICE_CUBE = 6
 IMPORT_TRACKING_EXCEL = 7
 MANAGE_ADMINS = 8
 ADD_ADMIN = 9
+MANAGE_CHANNELS = 10
+ADD_CHANNEL_ID = 11
+ADD_CHANNEL_NAME = 12
+ADD_CHANNEL_LINK = 13
 
 def is_superadmin(user):
     return user.username == SUPERADMIN_USERNAME
@@ -29,7 +34,8 @@ def get_admin_keyboard(user=None):
     buttons = [
         [KeyboardButton("👤 Муштариён"), KeyboardButton("📦 Тағйири Ҳолати Бор")],
         [KeyboardButton("📢 Хабар фиристодан"), KeyboardButton("📊 Омор")],
-        [KeyboardButton("💰 Нархнома"), KeyboardButton("📂 Иловаи аз Excel")]
+        [KeyboardButton("💰 Нархнома"), KeyboardButton("📂 Иловаи аз Excel")],
+        [KeyboardButton("📢 Каналҳои ҳатмӣ")]
     ]
     if user and is_superadmin(user):
         buttons.append([KeyboardButton("🔐 Маъмурият")])
@@ -134,7 +140,7 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard = []
         for admin in admins:
             msg += f"• {admin['username']} ({admin['telegram_id']})\n"
-            keyboard.append([f"❌ Ҳазфи {admin['username']}"])
+            keyboard.append([f"❌ Ҳазфи {admin['username']} ({admin['telegram_id']})" if admin['username'] else f"❌ Ҳазфи ({admin['telegram_id']})"])
         
         keyboard.append(["➕ Иловаи маъмур"])
         keyboard.append(["⬅️ Ба ақиб"])
@@ -145,6 +151,27 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
         )
         return MANAGE_ADMINS
+
+    elif "Каналҳои ҳатмӣ" in text:
+        channels = get_mandatory_channels()
+        msg = "📢 **Каналҳои ҳатмӣ барои обуна:**\n\n"
+        keyboard = []
+        if channels:
+            for ch in channels:
+                msg += f"• {ch['name']} (ID: {ch['channel_id']})\n🔗 {ch['invite_link']}\n\n"
+                keyboard.append([f"❌ Ҳазфи канал {ch['channel_id']}"])
+        else:
+            msg += "Ягон канал илова нашудааст."
+        
+        keyboard.append(["➕ Иловаи канал"])
+        keyboard.append(["⬅️ Ба ақиб"])
+        
+        await update.message.reply_text(
+            msg,
+            parse_mode='Markdown',
+            reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        )
+        return MANAGE_CHANNELS
 
     return MAIN_MENU
 
@@ -855,6 +882,83 @@ async def add_admin_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Хатогӣ: Лутфан ID-ро дуруст ворид кунед.")
         return ADD_ADMIN
 
+async def manage_channels_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    user = update.effective_user
+
+    if "Ба ақиб" in text:
+        await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(user))
+        return MAIN_MENU
+
+    if "➕ Иловаи канал" in text:
+        await update.message.reply_text(
+            "Лутфан ID-и каналро ворид кунед (масалан: -1001234567890):",
+            reply_markup=ReplyKeyboardMarkup([["⬅️ Ба ақиб"]], resize_keyboard=True)
+        )
+        return ADD_CHANNEL_ID
+
+    if text.startswith("❌ Ҳазфи канал"):
+        channel_id = int(text.split()[-1])
+        remove_mandatory_channel(channel_id)
+        await update.message.reply_text(f"✅ Канал (ID: {channel_id}) ҳазф шуд.")
+        
+        # Refresh menu
+        channels = get_mandatory_channels()
+        msg = "📢 **Каналҳои ҳатмӣ барои обуна:**\n\n"
+        keyboard = []
+        if channels:
+            for ch in channels:
+                msg += f"• {ch['name']} (ID: {ch['channel_id']})\n🔗 {ch['invite_link']}\n\n"
+                keyboard.append([f"❌ Ҳазфи канал {ch['channel_id']}"])
+        else:
+            msg += "Ягон канал илова нашудааст."
+        
+        keyboard.append(["➕ Иловаи канал"])
+        keyboard.append(["⬅️ Ба ақиб"])
+        
+        await update.message.reply_text(msg, parse_mode='Markdown', reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True))
+        return MANAGE_CHANNELS
+
+    return MANAGE_CHANNELS
+
+async def add_channel_id_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        return await manage_channels_handler(update, context)
+
+    try:
+        channel_id = int(text)
+        context.user_data['new_channel_id'] = channel_id
+        await update.message.reply_text("Лутфан номи каналро ворид кунед (барои нишон додан ба муштарӣ):")
+        return ADD_CHANNEL_NAME
+    except ValueError:
+        await update.message.reply_text("❌ ID-и нодуруст. Лутфан танҳо рақам ворид кунед.")
+        return ADD_CHANNEL_ID
+
+async def add_channel_name_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        return await manage_channels_handler(update, context)
+
+    context.user_data['new_channel_name'] = text
+    await update.message.reply_text("Лутфан истиноди (ссылка) даъватии каналро ворид кунед:")
+    return ADD_CHANNEL_LINK
+
+async def add_channel_link_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        return await manage_channels_handler(update, context)
+
+    channel_id = context.user_data.get('new_channel_id')
+    name = context.user_data.get('new_channel_name')
+    invite_link = text
+
+    add_mandatory_channel(channel_id, name, invite_link)
+    await update.message.reply_text(f"✅ Канали '{name}' бо муваффақият илова шуд.")
+    
+    # Return to manage channels menu
+    return await manage_channels_handler(update, context)
+
 
 async def main():
     init_db()
@@ -874,6 +978,10 @@ async def main():
             IMPORT_TRACKING_EXCEL: [MessageHandler(filters.ALL & ~filters.COMMAND, import_tracking_excel_handler)],
             MANAGE_ADMINS: [MessageHandler(filters.TEXT & ~filters.COMMAND, manage_admins_handler)],
             ADD_ADMIN: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_admin_handler)],
+            MANAGE_CHANNELS: [MessageHandler(filters.TEXT & ~filters.COMMAND, manage_channels_handler)],
+            ADD_CHANNEL_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_channel_id_handler)],
+            ADD_CHANNEL_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_channel_name_handler)],
+            ADD_CHANNEL_LINK: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_channel_link_handler)],
         },
         fallbacks=[CommandHandler('start', start)],
     )
