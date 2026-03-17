@@ -59,6 +59,16 @@ def init_db():
         invite_link TEXT
     )
     ''')
+
+    # Create addresses table
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS addresses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        country TEXT NOT NULL,
+        city TEXT NOT NULL,
+        full_address TEXT NOT NULL
+    )
+    ''')
     
     # Insert default prices if not already set
     cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('price_per_kg', str(PRICE_PER_KG)))
@@ -145,6 +155,35 @@ def get_mandatory_channels():
     rows = cursor.fetchall()
     conn.close()
     return rows
+
+def add_address(country, city, full_address):
+    """Add a new delivery address."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO addresses (country, city, full_address) VALUES (?, ?, ?)",
+                   (country, city, full_address))
+    conn.commit()
+    conn.close()
+
+def get_addresses(country=None):
+    """Get all addresses, optionally filtered by country."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    if country:
+        cursor.execute("SELECT id, country, city, full_address FROM addresses WHERE country = ?", (country,))
+    else:
+        cursor.execute("SELECT id, country, city, full_address FROM addresses")
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+def delete_address(address_id):
+    """Delete an address by ID."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM addresses WHERE id = ?", (address_id,))
+    conn.commit()
+    conn.close()
 
 if __name__ == "__main__":
     init_db()

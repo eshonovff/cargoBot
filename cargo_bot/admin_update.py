@@ -1,8 +1,11 @@
 import sqlite3
 import sys
+import os
+
+from .config import DATABASE_PATH
 
 def update_status(tracking_code, new_status):
-    conn = sqlite3.connect('database.db')
+    conn = sqlite3.connect(DATABASE_PATH)
     cursor = conn.cursor()
     cursor.execute("UPDATE tracking_codes SET status = ? WHERE tracking_code = ?", (new_status, tracking_code))
     if cursor.rowcount > 0:

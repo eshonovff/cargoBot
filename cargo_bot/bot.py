@@ -5,7 +5,8 @@ from functools import wraps
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes, ConversationHandler
 
-USER_LAST_REQUEST = {}
+from typing import Dict
+USER_LAST_REQUEST: Dict[int, float] = {}
 
 def rate_limit(func):
     @wraps(func)
@@ -66,7 +67,7 @@ def subscription_check(func):
         return await func(update, context, *args, **kwargs)
     return wrapper
 
-from .config import TELEGRAM_TOKEN, WEBAPP_URL
+from .config import TELEGRAM_TOKEN, WEBAPP_URL, SUPPORT_TELEGRAM, SUPPORT_PHONE
 from .database import get_db_connection, init_db, get_mandatory_channels
 
 # Enable logging
@@ -177,8 +178,12 @@ async def set_language(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("INSERT OR REPLACE INTO users (telegram_id, name, language) VALUES (?, ?, ?)",
-                   (user.id, user.full_name, lang))
+    
+    user_code = f"VT-{user.id}"
+    cursor.execute("INSERT OR IGNORE INTO users (telegram_id, name, language, user_code) VALUES (?, ?, ?, ?)",
+                   (user.id, user.full_name, lang, user_code))
+    cursor.execute("UPDATE users SET language = ? WHERE telegram_id = ?", (lang, user.id))
+    
     conn.commit()
     conn.close()
 
@@ -300,15 +305,15 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif "Иловаи трек-код" in text or "Добавить трек-код" in text:
         msg = "Лутфан трек-кодро ворид кунед:" if lang == 'tj' else "Пожалуйста, введите трек-код:"
         await update.message.reply_text(msg)
-        return ADD_TRACKING # Need to define this state
+        return ADD_TRACKING
 
     elif "Санҷиши трек-код" in text or "Проверить статус" in text:
         msg = "Лутфан трек-кодро барои санҷиш ворид кунед:" if lang == 'tj' else "Пожалуйста, введите трек-код для проверки:"
         await update.message.reply_text(msg)
-        return CHECK_TRACKING # Need to define this state
+        return CHECK_TRACKING
 
     elif "Фармоиш" in text or "Заказать доставку" in text:
-        msg = "Барои фармоиш ба оператор муроҷиат кунед: @cargo_support_tj" if lang == 'tj' else "Для заказа свяжитесь с оператором: @cargo_support_tj"
+        msg = f"Барои фармоиш ба оператор муроҷиат кунед: {SUPPORT_TELEGRAM}" if lang == 'tj' else f"Для заказа свяжитесь с оператором: {SUPPORT_TELEGRAM}"
         await update.message.reply_text(msg)
 
     elif "Ҳисобкунак" in text or "Калькулятор" in text:
@@ -330,7 +335,7 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return SELECT_WAREHOUSE
 
     elif "Тамос бо мо" in text or "Поддержка" in text:
-        msg = "📞 Телефон: +992 000 00 00 00\n💬 Telegram: @cargo_support_tj"
+        msg = f"📞 Телефон: {SUPPORT_PHONE}\n💬 Telegram: {SUPPORT_TELEGRAM}"
         await update.message.reply_text(msg)
 
     elif "Танзимот" in text or "Профиль" in text:
@@ -359,7 +364,6 @@ async def add_tracking_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
     conn = get_db_connection()
     cursor = conn.cursor()
-    from .bot import get_display_status
     
     status_responses = []
     
@@ -428,7 +432,7 @@ async def filter_tracking_handler(update: Update, context: ContextTypes.DEFAULT_
         if not filtered_codes:
             msg = f"Ягон трек-код бо ин ҳолат ёфт нашуд." if lang == 'tj' else f"Трек-кодов с таким статусом не найдено."
         else:
-            display_name = STATUS_MAPPING[search_status][lang]
+            display_name = STATUS_MAPPING[search_status].get(lang, STATUS_MAPPING[search_status]['ru'])
             msg = f"📦 Трек-кодҳо бо ҳолати '{display_name}':\n\n" if lang == 'tj' else f"📦 Трек-коды со статусом '{display_name}':\n\n"
             for c in filtered_codes:
                 msg += f"🔸 {c}\n"
@@ -630,25 +634,33 @@ async def select_warehouse_handler(update: Update, context: ContextTypes.DEFAULT
     lang = context.user_data.get('lang', 'ru')
     user = update.effective_user
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT user_code FROM users WHERE telegram_id = ?", (user.id,))
-    row = cursor.fetchone()
-    conn.close()
-    
-    user_code = row['user_code'] if row and row['user_code'] else "VT-XXXX"
+    # user_code is tied to telegram ID, meaning it survives any database wipes!
+    user_code = f"VT-{user.id}"
 
+    country_filter = None
     if "Тоҷикистон" in text or "Таджикистан" in text:
-        msg = "📍 **Суроға дар Душанбе:**\nкӯчаи Айнӣ, 45" if lang == 'tj' else "📍 **Адрес в Душанбе:**\nул. Айни, 45"
-        await update.message.reply_text(msg, parse_mode='Markdown')
+        country_filter = "Таджикистан"
     elif "Хитой" in text or "Китай" in text:
-        address = (
-            f"收货人: VATAN\n"
-            f"手机号: 19730315384\n"
-            f"浙江省金华市义乌市福田街道荷塘区洪界三区3栋5单元一楼仓库2号门 {user_code}"
-        )
-        msg = f"📍 **Суроға дар Чин:**\n\n`{address}`" if lang == 'tj' else f"📍 **Адрес в Китае:**\n\n`{address}`"
-        await update.message.reply_text(msg, parse_mode='Markdown')
+        country_filter = "Китай"
+    elif "Ба ақиб" in text or "Назад" in text:
+        await update.message.reply_text("Менюи асосӣ" if lang == 'tj' else "Главное меню", reply_markup=get_keyboard(lang))
+        return MAIN_MENU
+
+    from .database import get_addresses
+    addresses = get_addresses(country_filter) if country_filter else []
+
+    if not addresses:
+        msg = "Ҳоло суроғаҳо илова нашудаанд." if lang == 'tj' else "Адреса пока не добавлены."
+        await update.message.reply_text(msg)
+    else:
+        for addr in addresses:
+            formatted_address = addr['full_address']
+            if addr['country'] == "Китай":
+                formatted_address += f" {user_code}"
+            
+            city = addr['city']
+            msg = f"📍 **{city}**:\n\n`{formatted_address}`"
+            await update.message.reply_text(msg, parse_mode='Markdown')
     
     await update.message.reply_text("Боз чиро донистан мехоҳед?" if lang == 'tj' else "Что еще вы хотите узнать?", reply_markup=get_keyboard(lang))
     return MAIN_MENU

@@ -21,6 +21,10 @@ MANAGE_CHANNELS = 10
 ADD_CHANNEL_ID = 11
 ADD_CHANNEL_NAME = 12
 ADD_CHANNEL_LINK = 13
+MANAGE_ADDRESSES = 14
+ADD_ADDRESS_COUNTRY = 15
+ADD_ADDRESS_CITY = 16
+ADD_ADDRESS_FULL = 17
 
 def is_superadmin(user):
     return user.username == SUPERADMIN_USERNAME
@@ -35,7 +39,7 @@ def get_admin_keyboard(user=None):
         [KeyboardButton("👤 Муштариён"), KeyboardButton("📦 Тағйири Ҳолати Бор")],
         [KeyboardButton("📢 Хабар фиристодан"), KeyboardButton("📊 Омор")],
         [KeyboardButton("💰 Нархнома"), KeyboardButton("📂 Иловаи аз Excel")],
-        [KeyboardButton("📢 Каналҳои ҳатмӣ")]
+        [KeyboardButton("📢 Каналҳои ҳатмӣ"), KeyboardButton("📝 Идоракунии суроғаҳо")]
     ]
     if user and is_superadmin(user):
         buttons.append([KeyboardButton("🔐 Маъмурият")])
@@ -129,6 +133,45 @@ async def main_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(msg, parse_mode='Markdown',
             reply_markup=ReplyKeyboardMarkup([["⬅️ Ба ақиб"]], resize_keyboard=True))
         return IMPORT_TRACKING_EXCEL
+
+    elif "Каналҳои ҳатмӣ" in text:
+        from .database import get_mandatory_channels
+        channels = get_mandatory_channels()
+        msg = "📢 **Каналҳои ҳатмӣ барои обуна:**\n\n"
+        keyboard = []
+        if channels:
+            for ch in channels:
+                msg += f"• {ch['name']} (ID: {ch['channel_id']})\n🔗 {ch['invite_link']}\n\n"
+                keyboard.append([f"❌ Ҳазфи канал {ch['channel_id']}"])
+        else:
+            msg += "Ягон канал илова нашудааст."
+        
+        keyboard.append(["➕ Иловаи канал"])
+        keyboard.append(["⬅️ Ба ақиб"])
+        
+        await update.message.reply_text(msg, parse_mode='Markdown', reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True))
+        return MANAGE_CHANNELS
+
+    elif "Идоракунии суроғаҳо" in text:
+        from .database import get_addresses
+        addresses = get_addresses()
+        msg = "📝 **Суроғаҳои интиқол (Адреса складов)**\n\n"
+        keyboard = []
+        if addresses:
+            for addr in addresses:
+                msg += f"📍 **{addr['country']} - {addr['city']}**\n`{addr['full_address']}`\n\n"
+                keyboard.append([f"❌ Ҳазфи суроға {addr['id']}"])
+        else:
+            msg += "Ягон суроға илова нашудааст.\n"
+        
+        keyboard.append(["➕ Иловаи суроға"])
+        keyboard.append(["⬅️ Ба ақиб"])
+        
+        await update.message.reply_text(
+            msg, parse_mode='Markdown',
+            reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+        )
+        return MANAGE_ADDRESSES
 
     elif "Ба ақиб" in text:
         await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
@@ -959,6 +1002,72 @@ async def add_channel_link_handler(update: Update, context: ContextTypes.DEFAULT
     # Return to manage channels menu
     return await manage_channels_handler(update, context)
 
+async def manage_addresses_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
+        return MAIN_MENU
+    
+    if "➕ Иловаи суроға" in text:
+        keyboard = [["Хитой", "Тоҷикистон"], ["⬅️ Ба ақиб"]]
+        await update.message.reply_text("Лутфан кишварро интихоб кунед:", reply_markup=ReplyKeyboardMarkup(keyboard, resize_keyboard=True))
+        return ADD_ADDRESS_COUNTRY
+        
+    if text.startswith("❌ Ҳазфи суроға"):
+        try:
+            addr_id = int(text.split()[-1])
+            from .database import delete_address
+            delete_address(addr_id)
+            await update.message.reply_text(f"✅ Суроға ҳазф шуд.")
+        except Exception:
+            await update.message.reply_text("Хатогӣ ҳангоми ҳазф.")
+        
+        await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
+        return MAIN_MENU
+        
+    return MANAGE_ADDRESSES
+
+async def add_address_country_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
+        return MAIN_MENU
+        
+    if text in ["Хитой", "Тоҷикистон"]:
+        context.user_data['new_address_country'] = "Китай" if text == "Хитой" else "Таджикистан"
+        await update.message.reply_text("Лутфан номи шаҳрро дохил кунед (масалан: Гуанчжоу ё Душанбе):", reply_markup=ReplyKeyboardMarkup([["⬅️ Ба ақиб"]], resize_keyboard=True))
+        return ADD_ADDRESS_CITY
+    else:
+        await update.message.reply_text("Лутфан аз тугмаҳои зер истифода баред.")
+        return ADD_ADDRESS_COUNTRY
+
+async def add_address_city_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
+        return MAIN_MENU
+        
+    context.user_data['new_address_city'] = text
+    await update.message.reply_text("Лутфан матни пурраи суроғаро дохил кунед:\n\nБарои Хитой:\n收货人: VATAN\n手机号:19730315384\n浙江省... \n\n(ID-и корбар ба таври автоматикӣ дар охир илова мешавад)")
+    return ADD_ADDRESS_FULL
+
+async def add_address_full_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+    if "Ба ақиб" in text:
+        await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
+        return MAIN_MENU
+         
+    country = context.user_data.get('new_address_country')
+    city = context.user_data.get('new_address_city')
+    full_address = text
+    
+    from .database import add_address
+    add_address(country, city, full_address)
+    
+    await update.message.reply_text(f"✅ Суроға бо муваффақият илова шуд: {country}, {city}")
+    await update.message.reply_text("Менюи асосӣ", reply_markup=get_admin_keyboard(update.effective_user))
+    return MAIN_MENU
+
 
 async def main():
     init_db()
@@ -982,6 +1091,10 @@ async def main():
             ADD_CHANNEL_ID: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_channel_id_handler)],
             ADD_CHANNEL_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_channel_name_handler)],
             ADD_CHANNEL_LINK: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_channel_link_handler)],
+            MANAGE_ADDRESSES: [MessageHandler(filters.TEXT & ~filters.COMMAND, manage_addresses_handler)],
+            ADD_ADDRESS_COUNTRY: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_address_country_handler)],
+            ADD_ADDRESS_CITY: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_address_city_handler)],
+            ADD_ADDRESS_FULL: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_address_full_handler)],
         },
         fallbacks=[CommandHandler('start', start)],
     )
