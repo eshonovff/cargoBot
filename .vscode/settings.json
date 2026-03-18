@@ -1,0 +1,8 @@
+{
+    "python.analysis.extraPaths": [
+        "./cargo_bot"
+    ],
+    "python.autoComplete.extraPaths": [
+        "./cargo_bot"
+    ]
+}

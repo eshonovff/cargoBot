@@ -12,8 +12,8 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.filters import CommandStart, Command
 from aiogram.exceptions import TelegramAPIError
 
-from .config import TELEGRAM_TOKEN, WEBAPP_URL, SUPPORT_TELEGRAM, SUPPORT_PHONE
-from .database import get_db_connection, init_db, get_mandatory_channels
+from config import TELEGRAM_TOKEN, WEBAPP_URL, SUPPORT_TELEGRAM, SUPPORT_PHONE
+from database import get_db_connection, init_db, get_mandatory_channels
 
 # Enable logging
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -460,7 +460,7 @@ async def calc_kg_handler(message: Message, state: FSMContext):
     text = message.text
     data = await state.get_data()
     lang = data.get('lang', 'ru')
-    from .database import get_setting
+    from database import get_setting
     PRICE_PER_KG = float(get_setting('price_per_kg', 25))
 
     if "Ба ақиб" in text or "Назад" in text:
@@ -545,7 +545,7 @@ async def calc_v_height_handler(message: Message, state: FSMContext):
     lang = data.get('lang', 'ru')
     btn_back = KeyboardButton(text="⬅️ Ба ақиб" if lang == 'tj' else "⬅️ Назад")
     
-    from .database import get_setting
+    from database import get_setting
     PRICE_PER_CUBE = float(get_setting('price_per_cube', 2500))
 
     if "Ба ақиб" in text or "Назад" in text:
@@ -620,7 +620,7 @@ async def select_warehouse_handler(message: Message, state: FSMContext):
         await state.set_state(UserStates.MAIN_MENU)
         return
 
-    from .database import get_addresses
+    from database import get_addresses
     addresses = get_addresses(country_filter) if country_filter else []
 
     if not addresses:

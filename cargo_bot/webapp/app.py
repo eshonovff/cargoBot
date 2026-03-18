@@ -1,6 +1,9 @@
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from flask import Flask, render_template, request, jsonify
-from ..config import PRICE_PER_KG
-from ..database import get_db_connection
+from config import PRICE_PER_KG
+from database import get_db_connection
 
 app = Flask(__name__)
 

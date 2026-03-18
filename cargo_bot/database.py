@@ -1,6 +1,6 @@
 import sqlite3
 import os
-from .config import DATABASE_PATH, PRICE_PER_KG, PRICE_PER_CUBE
+from config import DATABASE_PATH, PRICE_PER_KG, PRICE_PER_CUBE
 
 def get_db_connection():
     conn = sqlite3.connect(DATABASE_PATH)

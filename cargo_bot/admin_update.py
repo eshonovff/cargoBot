@@ -2,7 +2,7 @@ import sqlite3
 import sys
 import os
 
-from .config import DATABASE_PATH
+from config import DATABASE_PATH
 
 def update_status(tracking_code, new_status):
     conn = sqlite3.connect(DATABASE_PATH)
