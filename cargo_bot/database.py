@@ -1,6 +1,6 @@
 import sqlite3
 import os
-from config import DATABASE_PATH, PRICE_PER_KG, PRICE_PER_CUBE
+from cargo_bot.config import DATABASE_PATH, PRICE_PER_KG, PRICE_PER_CUBE, SUPPORT_TELEGRAM, SUPPORT_PHONE
 
 def get_db_connection():
     conn = sqlite3.connect(DATABASE_PATH)
@@ -70,9 +70,11 @@ def init_db():
     )
     ''')
     
-    # Insert default prices if not already set
+    # Insert default prices and contacts if not already set
     cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('price_per_kg', str(PRICE_PER_KG)))
     cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('price_per_cube', str(PRICE_PER_CUBE)))
+    cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('support_telegram', str(SUPPORT_TELEGRAM)))
+    cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('support_phone', str(SUPPORT_PHONE)))
     
     conn.commit()
     conn.close()

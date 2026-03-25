@@ -12,8 +12,8 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.filters import CommandStart, Command
 from aiogram.exceptions import TelegramAPIError
 
-from config import TELEGRAM_TOKEN, WEBAPP_URL, SUPPORT_TELEGRAM, SUPPORT_PHONE
-from database import get_db_connection, init_db, get_mandatory_channels
+from cargo_bot.config import TELEGRAM_TOKEN, WEBAPP_URL, SUPPORT_TELEGRAM, SUPPORT_PHONE
+from cargo_bot.database import get_db_connection, init_db, get_mandatory_channels
 
 # Enable logging
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -290,7 +290,9 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await state.set_state(UserStates.CHECK_TRACKING)
 
     elif "Фармоиш" in text or "Заказать доставку" in text:
-        msg = f"Барои фармоиш ба оператор муроҷиат кунед: {SUPPORT_TELEGRAM}" if lang == 'tj' else f"Для заказа свяжитесь с оператором: {SUPPORT_TELEGRAM}"
+        from cargo_bot.database import get_setting
+        support_telegram = get_setting('support_telegram', SUPPORT_TELEGRAM)
+        msg = f"Барои фармоиш ба оператор муроҷиат кунед: {support_telegram}" if lang == 'tj' else f"Для заказа свяжитесь с оператором: {support_telegram}"
         await message.answer(msg)
 
     elif "Ҳисобкунак" in text or "Калькулятор" in text:
@@ -313,7 +315,10 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await state.set_state(UserStates.SELECT_WAREHOUSE)
 
     elif "Тамос бо мо" in text or "Поддержка" in text:
-        msg = f"📞 Телефон: {SUPPORT_PHONE}\n💬 Telegram: {SUPPORT_TELEGRAM}"
+        from cargo_bot.database import get_setting
+        support_phone = get_setting('support_phone', SUPPORT_PHONE)
+        support_telegram = get_setting('support_telegram', SUPPORT_TELEGRAM)
+        msg = f"📞 Телефон: {support_phone}\n💬 Telegram: {support_telegram}"
         await message.answer(msg)
 
     elif "Танзимот" in text or "Профиль" in text:
@@ -460,7 +465,7 @@ async def calc_kg_handler(message: Message, state: FSMContext):
     text = message.text
     data = await state.get_data()
     lang = data.get('lang', 'ru')
-    from database import get_setting
+    from cargo_bot.database import get_setting
     PRICE_PER_KG = float(get_setting('price_per_kg', 25))
 
     if "Ба ақиб" in text or "Назад" in text:
@@ -545,7 +550,7 @@ async def calc_v_height_handler(message: Message, state: FSMContext):
     lang = data.get('lang', 'ru')
     btn_back = KeyboardButton(text="⬅️ Ба ақиб" if lang == 'tj' else "⬅️ Назад")
     
-    from database import get_setting
+    from cargo_bot.database import get_setting
     PRICE_PER_CUBE = float(get_setting('price_per_cube', 2500))
 
     if "Ба ақиб" in text or "Назад" in text:
@@ -620,7 +625,7 @@ async def select_warehouse_handler(message: Message, state: FSMContext):
         await state.set_state(UserStates.MAIN_MENU)
         return
 
-    from database import get_addresses
+    from cargo_bot.database import get_addresses
     addresses = get_addresses(country_filter) if country_filter else []
 
     if not addresses:

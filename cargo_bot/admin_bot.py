@@ -9,13 +9,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.filters import CommandStart
 
-from config import ADMIN_BOT_TOKEN, SUPERADMIN_USERNAME, TELEGRAM_TOKEN
-from database import (
+from cargo_bot.config import ADMIN_BOT_TOKEN, SUPERADMIN_USERNAME, TELEGRAM_TOKEN
+from cargo_bot.database import (
     get_db_connection, init_db, get_setting, set_setting, is_admin, add_admin, 
     remove_admin, get_all_admins, add_mandatory_channel, remove_mandatory_channel, 
     get_mandatory_channels, get_addresses, delete_address, add_address
 )
-from bot import get_display_status, get_internal_status
+from cargo_bot.bot import get_display_status, get_internal_status
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 
@@ -32,7 +32,8 @@ class AdminStates(StatesGroup):
     BROADCAST_MESSAGE = State()
     SET_PRICE_KG = State()
     SET_PRICE_CUBE = State()
-    IMPORT_TRACKING_EXCEL = State()
+    SET_SUPPORT_TELEGRAM = State()
+    SET_SUPPORT_PHONE = State()
     MANAGE_ADMINS = State()
     ADD_ADMIN = State()
     MANAGE_CHANNELS = State()
@@ -56,8 +57,8 @@ def get_admin_keyboard(user=None):
     buttons = [
         [KeyboardButton(text="👤 Муштариён"), KeyboardButton(text="📦 Тағйири Ҳолати Бор")],
         [KeyboardButton(text="�� Хабар фиристодан"), KeyboardButton(text="📊 Омор")],
-        [KeyboardButton(text="💰 Нархнома"), KeyboardButton(text="📂 Иловаи аз Excel")],
-        [KeyboardButton(text="📢 Каналҳои ҳатмӣ"), KeyboardButton(text="📝 Идоракунии суроғаҳо")]
+        [KeyboardButton(text="💰 Нархнома"), KeyboardButton(text="📢 Каналҳои ҳатмӣ")],
+        [KeyboardButton(text="📝 Идоракунии суроғаҳо"), KeyboardButton(text="📞 Тамосҳо")]
     ]
     if user and is_superadmin(user):
         buttons.append([KeyboardButton(text="🔐 Маъмурият")])
@@ -122,7 +123,7 @@ async def main_menu_handler(message: Message, state: FSMContext):
             f"💰 **Нархномаи ҳозира:**\n\n"
             f"⚖️ Нархи 1 кг: **{price_kg} $**\n"
             f"📦 Нархи 1 м³ (Куб): **{price_cube} $**\n\n"
-            f"Барои иваз кардан тугмаро зад кунед:"
+            f"Барои иваз кардан тугмаро пахш кунед:"
         )
         keyboard = ReplyKeyboardMarkup(keyboard=[
             [KeyboardButton(text="✏️ Тағйири нархи Кг"), KeyboardButton(text="✏️ Тағйири нархи Куб")],
@@ -131,18 +132,21 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await message.answer(msg, parse_mode='Markdown', reply_markup=keyboard)
         await state.set_state(AdminStates.SET_PRICE_KG)
 
-    elif "Иловаи аз Excel" in text:
+    elif "Тамосҳо" in text:
+        support_phone = get_setting('support_phone', '?')
+        support_telegram = get_setting('support_telegram', '?')
         msg = (
-            "📂 **Иловаи трек-кодҳо аз Excel:**\n\n"
-            "Файли Excel-ро (.xlsx) ирсол кунед.\n\n"
-            "📋 **Формати файл:**\n"
-            "• Сутуни **A** → Трек-кодҳо\n"
-            "• Сутуни **B** → Ҳолат *(ихтиёрӣ)*\n"
-            "  — pending / in\\_china / in\\_transit / arrived / delivered\n\n"
-            "Агар сутуни B холӣ бошад, ҳолати `pending` гузошта мешавад."
+            f"📞 **Тамосҳо барои муштариён:**\n\n"
+            f"📱 Телефон: **{support_phone}**\n"
+            f"💬 Telegram: **{support_telegram}**\n\n"
+            f"Барои иваз кардан интихоб кунед:"
         )
-        await message.answer(msg, parse_mode='Markdown', reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True))
-        await state.set_state(AdminStates.IMPORT_TRACKING_EXCEL)
+        keyboard = ReplyKeyboardMarkup(keyboard=[
+            [KeyboardButton(text="✏️ Тағйири Телефон"), KeyboardButton(text="✏️ Тағйири Telegram")],
+            [KeyboardButton(text="⬅️ Ба ақиб")]
+        ], resize_keyboard=True)
+        await message.answer(msg, parse_mode='Markdown', reply_markup=keyboard)
+        await state.set_state(AdminStates.SET_SUPPORT_PHONE)
 
     elif "Каналҳои ҳатмӣ" in text:
         channels = get_mandatory_channels()
@@ -450,82 +454,7 @@ async def set_tracking_status_handler(message: Message, state: FSMContext):
     else:
         await message.answer("Лутфан аз тугмаҳои поён интихоб кунед.")
 
-@router.message(AdminStates.IMPORT_TRACKING_EXCEL, F.content_type.in_({'document', 'text'}))
-async def import_tracking_excel_handler(message: Message, state: FSMContext):
-    if message.text and "Ба ақиб" in message.text:
-        await message.answer("Менюи асосӣ", reply_markup=get_admin_keyboard(message.from_user))
-        await state.set_state(AdminStates.MAIN_MENU)
-        return
 
-    if not message.document:
-        await message.answer("⚠️ Лутфан файли Excel (.xlsx) ирсол кунед.", reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True))
-        return
-
-    filename = message.document.file_name or ""
-    if not filename.lower().endswith('.xlsx'):
-        await message.answer("❌ Формати файл нодуруст аст. Танҳо файли **.xlsx** қабул мешавад.", parse_mode='Markdown', reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True))
-        return
-
-    await message.answer("⏳ Файл коркард мешавад...")
-    import openpyxl
-
-    VALID_STATUSES = {'pending', 'in_china', 'in_transit', 'arrived', 'delivered'}
-
-    try:
-        file_io = io.BytesIO()
-        await admin_bot.download(message.document, destination=file_io)
-        file_bytes = file_io.getvalue()
-
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes))
-        ws = wb.active
-
-        imported = 0
-        skipped = 0
-        invalid_rows = []
-
-        conn = get_db_connection()
-        cursor = conn.cursor()
-
-        for i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
-            tracking_code = str(row[0]).strip() if row[0] is not None else ""
-            if not tracking_code or tracking_code.lower() == 'none': continue
-
-            raw_status = str(row[1]).strip().lower() if len(row) > 1 and row[1] is not None else ""
-            if raw_status and raw_status not in VALID_STATUSES:
-                invalid_rows.append(f"Сатр {i}: '{tracking_code}' — ҳолати нодуруст '{raw_status}'")
-                continue
-
-            status = raw_status if raw_status in VALID_STATUSES else 'pending'
-
-            cursor.execute("SELECT id, user_id FROM tracking_codes WHERE tracking_code = ?", (tracking_code,))
-            existing = cursor.fetchone()
-
-            if existing:
-                cursor.execute("UPDATE tracking_codes SET status = ? WHERE tracking_code = ?", (status, tracking_code))
-                skipped += 1
-            else:
-                cursor.execute("INSERT INTO tracking_codes (user_id, tracking_code, status) VALUES (?, ?, ?)", (0, tracking_code, status))
-                imported += 1
-
-        conn.commit()
-        conn.close()
-
-        result_msg = (
-            f"✅ **Иловаи аз Excel ба анҷом расид!**\n\n"
-            f"🆕 Нав илова шуд: **{imported}** трек-код\n"
-            f"🔄 Ҳолат навсозӣ шуд: **{skipped}** трек-код"
-        )
-        if invalid_rows:
-            result_msg += f"\n\n⚠️ Сатрҳои хато ({len(invalid_rows)}):\n" + "\n".join(invalid_rows[:10])
-            if len(invalid_rows) > 10:
-                result_msg += f"\n...ва {len(invalid_rows)-10} сатри дигар"
-
-        await message.answer(result_msg, parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
-        await state.set_state(AdminStates.MAIN_MENU)
-
-    except Exception as e:
-        logging.error(f"Excel import error: {e}")
-        await message.answer(f"❌ Хатогӣ ҳангоми коркарди файл: {e}\n\nФайли дурустро ирсол кунед.", reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True))
 
 @router.message(AdminStates.SET_PRICE_KG)
 async def set_price_kg_handler(message: Message, state: FSMContext):
@@ -596,6 +525,72 @@ async def set_price_value_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.MAIN_MENU)
     except ValueError:
         await message.answer("❌ Рақами нодуруст! Лутфан рақами мусбат ворид кунед (масалан: 3.5):")
+
+@router.message(AdminStates.SET_SUPPORT_PHONE)
+async def set_support_phone_handler(message: Message, state: FSMContext):
+    text = message.text
+    if "Ба ақиб" in text:
+        await message.answer("Менюи асосӣ", reply_markup=get_admin_keyboard(message.from_user))
+        await state.set_state(AdminStates.MAIN_MENU)
+        return
+
+    if "Тағйири Телефон" in text:
+        current = get_setting('support_phone', '?')
+        await message.answer(
+            f"📱 Телефони ҳозира: **{current}**\n\nРақами навро ворид кунед:",
+            parse_mode='Markdown',
+            reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True)
+        )
+        await state.update_data(setting_contact_type='phone')
+        await state.set_state(AdminStates.SET_SUPPORT_TELEGRAM)
+        return
+
+    if "Тағйири Telegram" in text:
+        current = get_setting('support_telegram', '?')
+        await message.answer(
+            f"💬 Telegram-и ҳозира: **{current}**\n\nРақами нав ё юзернеймро ворид кунед:",
+            parse_mode='Markdown',
+            reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True)
+        )
+        await state.update_data(setting_contact_type='telegram')
+        await state.set_state(AdminStates.SET_SUPPORT_TELEGRAM)
+        return
+
+    support_phone = get_setting('support_phone', '?')
+    support_telegram = get_setting('support_telegram', '?')
+    msg = (f"📞 **Тамосҳо:**\n\n"
+           f"📱 Телефон: **{support_phone}**\n"
+           f"💬 Telegram: **{support_telegram}**\n\n"
+           f"Барои иваз кардан интихоб кунед:")
+    keyboard = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="✏️ Тағйири Телефон"), KeyboardButton(text="✏️ Тағйири Telegram")], [KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True)
+    await message.answer(msg, parse_mode='Markdown', reply_markup=keyboard)
+
+@router.message(AdminStates.SET_SUPPORT_TELEGRAM)
+async def set_contact_value_handler(message: Message, state: FSMContext):
+    text = message.text
+    if "Ба ақиб" in text:
+        support_phone = get_setting('support_phone', '?')
+        support_telegram = get_setting('support_telegram', '?')
+        msg = (f"📞 **Тамосҳо:**\n\n"
+               f"📱 Телефон: **{support_phone}**\n"
+               f"💬 Telegram: **{support_telegram}**\n\n"
+               f"Барои иваз кардан интихоб кунед:")
+        keyboard = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="✏️ Тағйири Телефон"), KeyboardButton(text="✏️ Тағйири Telegram")], [KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True)
+        await message.answer(msg, parse_mode='Markdown', reply_markup=keyboard)
+        await state.set_state(AdminStates.SET_SUPPORT_PHONE)
+        return
+
+    data = await state.get_data()
+    contact_type = data.get('setting_contact_type', 'phone')
+
+    if contact_type == 'phone':
+        set_setting('support_phone', text)
+        await message.answer(f"✅ Рақами телефон иваз шуд: **{text}**", parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
+    else:
+        set_setting('support_telegram', text)
+        await message.answer(f"✅ Адреси Telegram иваз шуд: **{text}**", parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
+    
+    await state.set_state(AdminStates.MAIN_MENU)
 
 @router.message(AdminStates.BROADCAST_MESSAGE, F.content_type.in_({'text', 'photo', 'video', 'document'}))
 async def broadcast_message_handler(message: Message, state: FSMContext):

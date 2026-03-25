@@ -2,8 +2,8 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from flask import Flask, render_template, request, jsonify
-from config import PRICE_PER_KG
-from database import get_db_connection
+from cargo_bot.config import PRICE_PER_KG
+from cargo_bot.database import get_db_connection
 
 app = Flask(__name__)
 
@@ -30,7 +30,9 @@ def add_tracking():
 
 @app.route('/calculator')
 def calculator():
-    return render_template('calculator.html', price_per_kg=PRICE_PER_KG)
+    from cargo_bot.database import get_setting
+    price_per_kg = get_setting('price_per_kg', PRICE_PER_KG)
+    return render_template('calculator.html', price_per_kg=price_per_kg)
 
 @app.route('/contact')
 def contact():
