@@ -21,6 +21,7 @@ logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s
 
 # Initialization
 admin_bot = Bot(token=ADMIN_BOT_TOKEN)
+user_bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 router = Router()
 
@@ -37,6 +38,8 @@ class AdminStates(StatesGroup):
     MANAGE_ADMINS = State()
     ADD_ADMIN = State()
     MANAGE_CHANNELS = State()
+    MANAGE_KG_TIERS = State()
+    ADD_KG_TIER = State()
     ADD_CHANNEL_ID = State()
     ADD_CHANNEL_NAME = State()
     ADD_CHANNEL_LINK = State()
@@ -48,10 +51,10 @@ class AdminStates(StatesGroup):
 def is_superadmin(user):
     return user.username == SUPERADMIN_USERNAME
 
-def check_admin(user_id, user=None):
+async def check_admin(user_id, user=None):
     if user and is_superadmin(user):
         return True
-    return is_admin(user_id)
+    return await is_admin(user_id)
 
 def get_admin_keyboard(user=None):
     buttons = [
@@ -73,7 +76,7 @@ def get_customers_keyboard():
 @router.message(CommandStart())
 async def start_cmd(message: Message, state: FSMContext):
     user = message.from_user
-    if not check_admin(user.id, user):
+    if not await check_admin(user.id, user):
         await message.answer("Шумо ҳуқуқи админ надоред. (У вас нет прав администратора).")
         return
 
@@ -85,6 +88,10 @@ async def start_cmd(message: Message, state: FSMContext):
 
 @router.message(AdminStates.MAIN_MENU)
 async def main_menu_handler(message: Message, state: FSMContext):
+    user = message.from_user
+    if not await check_admin(user.id, user):
+        await message.answer("Шумо ҳуқуқи админ надоред.")
+        return
     text = message.text
 
     if "Муштариён" in text:
@@ -106,19 +113,20 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.BROADCAST_MESSAGE)
 
     elif "Омор" in text:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM users")
-        total_users = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM tracking_codes")
-        total_codes = cursor.fetchone()[0]
-        conn.close()
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
+        await cursor.execute("SELECT COUNT(*) FROM users")
+        row1 = await cursor.fetchone()
+        total_users = row1[0] if row1 else 0
+        await cursor.execute("SELECT COUNT(*) FROM tracking_codes")
+        row2 = await cursor.fetchone()
+        total_codes = row2[0] if row2 else 0
         msg = f"📊 **Омори умумии бот:**\n\nМуштариён: {total_users}\nТрек-кодҳо: {total_codes}"
         await message.answer(msg, parse_mode='Markdown')
 
     elif "Нархнома" in text:
-        price_kg = get_setting('price_per_kg', '?')
-        price_cube = get_setting('price_per_cube', '?')
+        price_kg = await get_setting('price_per_kg', '?')
+        price_cube = await get_setting('price_per_cube', '?')
         msg = (
             f"💰 **Нархномаи ҳозира:**\n\n"
             f"⚖️ Нархи 1 кг: **{price_kg} $**\n"
@@ -127,14 +135,15 @@ async def main_menu_handler(message: Message, state: FSMContext):
         )
         keyboard = ReplyKeyboardMarkup(keyboard=[
             [KeyboardButton(text="✏️ Тағйири нархи Кг"), KeyboardButton(text="✏️ Тағйири нархи Куб")],
+            [KeyboardButton(text="⚖️ Диапазонҳои нархи кг")],
             [KeyboardButton(text="⬅️ Ба ақиб")]
         ], resize_keyboard=True)
         await message.answer(msg, parse_mode='Markdown', reply_markup=keyboard)
         await state.set_state(AdminStates.SET_PRICE_KG)
 
     elif "Тамосҳо" in text:
-        support_phone = get_setting('support_phone', '?')
-        support_telegram = get_setting('support_telegram', '?')
+        support_phone = await get_setting('support_phone', '?')
+        support_telegram = await get_setting('support_telegram', '?')
         msg = (
             f"📞 **Тамосҳо барои муштариён:**\n\n"
             f"📱 Телефон: **{support_phone}**\n"
@@ -149,7 +158,7 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.SET_SUPPORT_PHONE)
 
     elif "Каналҳои ҳатмӣ" in text:
-        channels = get_mandatory_channels()
+        channels = await get_mandatory_channels()
         msg = "📢 **Каналҳои ҳатмӣ барои обуна:**\n\n"
         keyboard_btns = []
         if channels:
@@ -166,7 +175,7 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.MANAGE_CHANNELS)
 
     elif "Идоракунии суроғаҳо" in text:
-        addresses = get_addresses()
+        addresses = await get_addresses()
         msg = "📝 **Суроғаҳои интиқол (Адреса складов)**\n\n"
         keyboard_btns = []
         if addresses:
@@ -183,7 +192,7 @@ async def main_menu_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.MANAGE_ADDRESSES)
 
     elif "Маъмурият" in text and is_superadmin(message.from_user):
-        admins = get_all_admins()
+        admins = await get_all_admins()
         msg = "🔐 **Маъмурият (Управление админами)**\n\nРӯйхати маъмурон:\n"
         keyboard_btns = []
         for admin in admins:
@@ -217,17 +226,16 @@ async def search_customer_handler(message: Message, state: FSMContext):
         return
         
     if "Боргирии рӯйхат" in text:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute('''
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
+        await cursor.execute('''
             SELECT u.user_code, u.name, u.phone, u.language, 
                    COUNT(t.id) as total_packages 
             FROM users u
             LEFT JOIN tracking_codes t ON u.telegram_id = t.user_id
             GROUP BY u.telegram_id
         ''')
-        users_data = cursor.fetchall()
-        conn.close()
+        users_data = await cursor.fetchall()
         
         output = io.StringIO()
         writer = csv.writer(output, delimiter=';')
@@ -247,14 +255,14 @@ async def search_customer_handler(message: Message, state: FSMContext):
         )
         return
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM users WHERE user_code = ? OR phone LIKE ?", (text, f"%{text}%"))
-    user = cursor.fetchone()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("SELECT * FROM users WHERE user_code = ? OR phone LIKE ?", (text, f"%{text}%"))
+    user = await cursor.fetchone()
     
     if user:
-        cursor.execute("SELECT id, tracking_code, status FROM tracking_codes WHERE user_id = ?", (user['telegram_id'],))
-        codes = cursor.fetchall()
+        await cursor.execute("SELECT id, tracking_code, status FROM tracking_codes WHERE user_id = ?", (user['telegram_id'],))
+        codes = await cursor.fetchall()
         codes_count = len(codes)
         
         msg = (f"👤 **Маълумоти Муштарӣ:**\n\n"
@@ -286,7 +294,6 @@ async def search_customer_handler(message: Message, state: FSMContext):
             await message.answer(msg, parse_mode='Markdown')
     else:
         await message.answer("Муштарӣ ёфт нашуд. Шумо метавонед боз рақами дигареро кобед ё ба ақиб баргардед:", parse_mode='Markdown')
-    conn.close()
 
 @router.message(AdminStates.EDIT_TRACKING)
 async def edit_tracking_handler(message: Message, state: FSMContext):
@@ -303,27 +310,26 @@ async def edit_tracking_handler(message: Message, state: FSMContext):
         await message.answer("Трек-код ворид накардед.")
         return
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
     
     statuses = set()
     found_codes = []
     newly_added = []
     
     for code in codes:
-        cursor.execute("SELECT status FROM tracking_codes WHERE tracking_code = ?", (code,))
-        row = cursor.fetchone()
+        await cursor.execute("SELECT status FROM tracking_codes WHERE tracking_code = ?", (code,))
+        row = await cursor.fetchone()
         if row:
             statuses.add(get_internal_status(row['status']))
             found_codes.append(code)
         else:
-            cursor.execute("INSERT INTO tracking_codes (user_id, tracking_code, status) VALUES (?, ?, ?)", (0, code, "pending"))
+            await cursor.execute("INSERT INTO tracking_codes (user_id, tracking_code, status) VALUES (?, ?, ?)", (0, code, "pending"))
             newly_added.append(code)
             found_codes.append(code)
             statuses.add('pending')
             
-    conn.commit()
-    conn.close()
+    await conn.commit()
     
     if newly_added and len(newly_added) == len(found_codes):
         codes_list = "\n".join(f"🔸 {c}" for c in newly_added)
@@ -392,16 +398,14 @@ async def set_tracking_status_handler(message: Message, state: FSMContext):
 
     if text in status_map:
         new_status = status_map[text]
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        
-        user_bot = Bot(token=TELEGRAM_TOKEN)
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
         
         updated_count = 0
         error_messages = []
         for code in codes:
-            cursor.execute("SELECT id, user_id, status FROM tracking_codes WHERE tracking_code = ?", (code,))
-            row = cursor.fetchone()
+            await cursor.execute("SELECT id, user_id, status FROM tracking_codes WHERE tracking_code = ?", (code,))
+            row = await cursor.fetchone()
             if row:
                 current_status = get_internal_status(row['status'])
                 
@@ -421,11 +425,11 @@ async def set_tracking_status_handler(message: Message, state: FSMContext):
                     error_messages.append(f"⚠️ {code}: Аллакай дар ин ҳолат аст.")
                     continue
                 
-                cursor.execute("UPDATE tracking_codes SET status = ? WHERE tracking_code = ?", (new_status, code))
+                await cursor.execute("UPDATE tracking_codes SET status = ? WHERE tracking_code = ?", (new_status, code))
                 updated_count += 1
                 
-                cursor.execute("SELECT language FROM users WHERE telegram_id = ?", (row['user_id'],))
-                user_row = cursor.fetchone()
+                await cursor.execute("SELECT language FROM users WHERE telegram_id = ?", (row['user_id'],))
+                user_row = await cursor.fetchone()
                 lang = user_row['language'] if user_row else 'ru'
                 
                 display_status = get_display_status(new_status, lang)
@@ -441,9 +445,7 @@ async def set_tracking_status_handler(message: Message, state: FSMContext):
             else:
                  error_messages.append(f"❌ {code}: Трек-код дар система ёфт нашуд!")
                  
-        conn.commit()
-        conn.close()
-        await user_bot.session.close() # Important to close session
+        await conn.commit()
 
         final_msg = f"Ҳолати {updated_count} трек-код иваз шуд ва ба муштариён хабар фиристода шуд!"
         if error_messages:
@@ -465,7 +467,7 @@ async def set_price_kg_handler(message: Message, state: FSMContext):
         return
 
     if "Тағйири нархи Кг" in text:
-        current = get_setting('price_per_kg', '?')
+        current = await get_setting('price_per_kg', '?')
         await message.answer(
             f"⚖️ Нархи ҳозираи 1 кг: **{current} $**\n\nНархи нав (бо доллар) ворид кунед:",
             parse_mode='Markdown',
@@ -476,7 +478,7 @@ async def set_price_kg_handler(message: Message, state: FSMContext):
         return
 
     if "Тағйири нархи Куб" in text:
-        current = get_setting('price_per_cube', '?')
+        current = await get_setting('price_per_cube', '?')
         await message.answer(
             f"📦 Нархи ҳозираи 1 м³ (Куб): **{current} $**\n\nНархи нав (бо доллар) ворид кунед:",
             parse_mode='Markdown',
@@ -486,21 +488,42 @@ async def set_price_kg_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.SET_PRICE_CUBE)
         return
 
-    price_kg = get_setting('price_per_kg', '?')
-    price_cube = get_setting('price_per_cube', '?')
-    msg = (f"💰 **Нархномаи ҳозира:**\n\n"
+    if "Диапазонҳои нархи кг" in text:
+        from cargo_bot.database import get_weight_tiers
+        await state.set_state(AdminStates.MANAGE_KG_TIERS)
+        tiers = await get_weight_tiers()
+        msg_t = "⚖️ **Диапазонҳои нархи кг:**\n\n"
+        keyboard_btns = []
+        if tiers:
+            for t in tiers:
+                msg_t += f"🔸 {t['kg_from']}-{t['kg_to']} кг → **{t['price_per_kg']} $/кг**\n"
+                keyboard_btns.append([KeyboardButton(text=f"❌ Ҳазфи #{t['id']}: {t['kg_from']}-{t['kg_to']}кг")])
+        else:
+            msg_t += "_Диапазон илова нашудааст._"
+        msg_t += "\n\n➕ Барои иловаи диапазон вориди:\n`аз_кг то_кг нарх`\nМисол: `1 10 2.2`"
+        keyboard_btns.append([KeyboardButton(text="⬅️ Ба ақиб")])
+        await message.answer(msg_t, parse_mode='Markdown', reply_markup=ReplyKeyboardMarkup(keyboard=keyboard_btns, resize_keyboard=True))
+        return
+
+    price_kg = await get_setting('price_per_kg', '?')
+    price_cube = await get_setting('price_per_cube', '?')
+    msg = (f"�� **Нархномаи ҳозира:**\n\n"
            f"⚖️ Нархи 1 кг: **{price_kg} $**\n"
            f"📦 Нархи 1 м³ (Куб): **{price_cube} $**\n\n"
            f"Барои иваз кардан тугмаро зад кунед:")
-    keyboard = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="✏️ Тағйири нархи Кг"), KeyboardButton(text="✏️ Тағйири нархи Куб")], [KeyboardButton(text="⬅️ Ба ақиб")]], resize_keyboard=True)
+    keyboard = ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text="✏️ Тағйири нархи Кг"), KeyboardButton(text="✏️ Тағйири нархи Куб")],
+        [KeyboardButton(text="⚖️ Диапазонҳои нархи кг")],
+        [KeyboardButton(text="⬅️ Ба ақиб")]
+    ], resize_keyboard=True)
     await message.answer(msg, parse_mode='Markdown', reply_markup=keyboard)
 
 @router.message(AdminStates.SET_PRICE_CUBE)
 async def set_price_value_handler(message: Message, state: FSMContext):
     text = message.text
     if "Ба ақиб" in text:
-        price_kg = get_setting('price_per_kg', '?')
-        price_cube = get_setting('price_per_cube', '?')
+        price_kg = await get_setting('price_per_kg', '?')
+        price_cube = await get_setting('price_per_cube', '?')
         msg = (f"💰 **Нархномаи ҳозира:**\n\n"
                f"⚖️ Нархи 1 кг: **{price_kg} $**\n"
                f"📦 Нархи 1 м³ (Куб): **{price_cube} $**\n\n"
@@ -517,10 +540,10 @@ async def set_price_value_handler(message: Message, state: FSMContext):
         price_type = data.get('setting_price_type', 'kg')
 
         if price_type == 'kg':
-            set_setting('price_per_kg', new_price)
+            await set_setting('price_per_kg', new_price)
             await message.answer(f"✅ Нархи 1 кг иваз шуд: **{new_price} $**", parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
         else:
-            set_setting('price_per_cube', new_price)
+            await set_setting('price_per_cube', new_price)
             await message.answer(f"✅ Нархи 1 м³ (Куб) иваз шуд: **{new_price} $**", parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
         await state.set_state(AdminStates.MAIN_MENU)
     except ValueError:
@@ -535,7 +558,7 @@ async def set_support_phone_handler(message: Message, state: FSMContext):
         return
 
     if "Тағйири Телефон" in text:
-        current = get_setting('support_phone', '?')
+        current = await get_setting('support_phone', '?')
         await message.answer(
             f"📱 Телефони ҳозира: **{current}**\n\nРақами навро ворид кунед:",
             parse_mode='Markdown',
@@ -546,7 +569,7 @@ async def set_support_phone_handler(message: Message, state: FSMContext):
         return
 
     if "Тағйири Telegram" in text:
-        current = get_setting('support_telegram', '?')
+        current = await get_setting('support_telegram', '?')
         await message.answer(
             f"💬 Telegram-и ҳозира: **{current}**\n\nРақами нав ё юзернеймро ворид кунед:",
             parse_mode='Markdown',
@@ -556,8 +579,8 @@ async def set_support_phone_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.SET_SUPPORT_TELEGRAM)
         return
 
-    support_phone = get_setting('support_phone', '?')
-    support_telegram = get_setting('support_telegram', '?')
+    support_phone = await get_setting('support_phone', '?')
+    support_telegram = await get_setting('support_telegram', '?')
     msg = (f"📞 **Тамосҳо:**\n\n"
            f"📱 Телефон: **{support_phone}**\n"
            f"💬 Telegram: **{support_telegram}**\n\n"
@@ -569,8 +592,8 @@ async def set_support_phone_handler(message: Message, state: FSMContext):
 async def set_contact_value_handler(message: Message, state: FSMContext):
     text = message.text
     if "Ба ақиб" in text:
-        support_phone = get_setting('support_phone', '?')
-        support_telegram = get_setting('support_telegram', '?')
+        support_phone = await get_setting('support_phone', '?')
+        support_telegram = await get_setting('support_telegram', '?')
         msg = (f"📞 **Тамосҳо:**\n\n"
                f"📱 Телефон: **{support_phone}**\n"
                f"💬 Telegram: **{support_telegram}**\n\n"
@@ -584,10 +607,10 @@ async def set_contact_value_handler(message: Message, state: FSMContext):
     contact_type = data.get('setting_contact_type', 'phone')
 
     if contact_type == 'phone':
-        set_setting('support_phone', text)
+        await set_setting('support_phone', text)
         await message.answer(f"✅ Рақами телефон иваз шуд: **{text}**", parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
     else:
-        set_setting('support_telegram', text)
+        await set_setting('support_telegram', text)
         await message.answer(f"✅ Адреси Telegram иваз шуд: **{text}**", parse_mode='Markdown', reply_markup=get_admin_keyboard(message.from_user))
     
     await state.set_state(AdminStates.MAIN_MENU)
@@ -599,18 +622,16 @@ async def broadcast_message_handler(message: Message, state: FSMContext):
         await state.set_state(AdminStates.MAIN_MENU)
         return
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT telegram_id, name, user_code FROM users")
-    users = cursor.fetchall()
-    conn.close()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("SELECT telegram_id, name, user_code FROM users")
+    users = await cursor.fetchall()
 
     if not users:
         await message.answer("⚠️ Базаи маълумот холӣ аст. Ягон муштарӣ сабти ном нашудааст.", reply_markup=get_admin_keyboard(message.from_user))
         await state.set_state(AdminStates.MAIN_MENU)
         return
 
-    user_bot = Bot(token=TELEGRAM_TOKEN)
     caption = message.caption or ""
     announcement_prefix = "📢 ЭЪЛОН"
 
@@ -661,8 +682,6 @@ async def broadcast_message_handler(message: Message, state: FSMContext):
             failed_count += 1
             logging.error(f"Failed to send to {user['telegram_id']}: {e}")
 
-    await user_bot.session.close()
-
     result_msg = f"✅ Рассылка ба анҷом расид!\n\nФиристода шуд: {sent_count} муштарӣ"
     if failed_count > 0: result_msg += f"\n❌ Нафиристода шуд: {failed_count} (шояд бот блок карда шудааст)"
     await message.answer(result_msg, reply_markup=get_admin_keyboard(message.from_user))
@@ -701,10 +720,10 @@ async def manage_admins_handler(message: Message, state: FSMContext):
         match = re.search(r'\((\d+)\)', text)
         if match:
             admin_id = int(match.group(1))
-            remove_admin(admin_id)
+            await remove_admin(admin_id)
             await message.answer(f"✅ Маъмур (ID: {admin_id}) ҳазф шуд.")
             
-            admins = get_all_admins()
+            admins = await get_all_admins()
             msg = "🔐 **Маъмурият (Управление админами)**\n\nРӯйхати маъмурон:\n"
             keyboard_btns = []
             for admin in admins:
@@ -718,7 +737,7 @@ async def manage_admins_handler(message: Message, state: FSMContext):
 async def add_admin_handler(message: Message, state: FSMContext):
     text = message.text
     if "Ба ақиб" in text:
-        admins = get_all_admins()
+        admins = await get_all_admins()
         msg = "🔐 **Маъмурият (Управление админами)**\n\nРӯйхати маъмурон:\n"
         keyboard_btns = []
         for admin in admins:
@@ -734,10 +753,10 @@ async def add_admin_handler(message: Message, state: FSMContext):
     try:
         admin_id = int(parts[0])
         username = parts[1] if len(parts) > 1 else "NoUsername"
-        add_admin(admin_id, username)
+        await add_admin(admin_id, username)
         await message.answer(f"✅ Маъмури нав илова шуд: {username} ({admin_id})")
         
-        admins = get_all_admins()
+        admins = await get_all_admins()
         msg = "🔐 **Маъмурият (Управление админами)**\n\nРӯйхати маъмурон:\n"
         keyboard_btns = []
         for admin in admins:
@@ -765,10 +784,10 @@ async def manage_channels_handler(message: Message, state: FSMContext):
 
     if text.startswith("❌ Ҳазфи канал"):
         channel_id = int(text.split()[-1])
-        remove_mandatory_channel(channel_id)
+        await remove_mandatory_channel(channel_id)
         await message.answer(f"✅ Канал (ID: {channel_id}) ҳазф шуд.")
         
-        channels = get_mandatory_channels()
+        channels = await get_mandatory_channels()
         msg = "📢 **Каналҳои ҳатмӣ барои обуна:**\n\n"
         keyboard_btns = []
         if channels:
@@ -819,7 +838,7 @@ async def add_channel_link_handler(message: Message, state: FSMContext):
     name = data.get('new_channel_name')
     invite_link = text
 
-    add_mandatory_channel(channel_id, name, invite_link)
+    await add_mandatory_channel(channel_id, name, invite_link)
     await message.answer(f"✅ Канали '{name}' бо муваффақият илова шуд.")
     await state.set_state(AdminStates.MANAGE_CHANNELS)
     return await manage_channels_handler(message, state)
@@ -841,7 +860,7 @@ async def manage_addresses_handler(message: Message, state: FSMContext):
     if text.startswith("❌ Ҳазфи суроға"):
         try:
             addr_id = int(text.split()[-1])
-            delete_address(addr_id)
+            await delete_address(addr_id)
             await message.answer(f"✅ Суроға ҳазф шуд.")
         except Exception:
             await message.answer("Хатогӣ ҳангоми ҳазф.")
@@ -889,15 +908,97 @@ async def add_address_full_handler(message: Message, state: FSMContext):
     city = data.get('new_address_city')
     full_address = text
     
-    add_address(country, city, full_address)
+    await add_address(country, city, full_address)
     
     await message.answer(f"✅ Суроға бо муваффақият илова шуд: {country}, {city}")
     await message.answer("Менюи асосӣ", reply_markup=get_admin_keyboard(message.from_user))
     await state.set_state(AdminStates.MAIN_MENU)
 
 
+
+@router.message(AdminStates.MANAGE_KG_TIERS)
+async def manage_kg_tiers_handler(message: Message, state: FSMContext):
+    text = message.text.strip()
+    if "Ба ақиб" in text:
+        await message.answer("Менюи асосӣ", reply_markup=get_admin_keyboard(message.from_user))
+        await state.set_state(AdminStates.MAIN_MENU)
+        return
+
+    from cargo_bot.database import get_weight_tiers, remove_weight_tier, add_weight_tier
+
+    if text.startswith("❌ Ҳазфи #"):
+        try:
+            tier_id = int(text.split("#")[-1].split(":")[0].strip())
+            await remove_weight_tier(tier_id)
+            await message.answer("✅ Диапазон ҳазф шуд.")
+        except Exception:
+            await message.answer("Хатогӣ ҳангоми ҳазф.")
+
+    elif len(text.split()) == 3:
+        try:
+            parts = text.split()
+            kg_from, kg_to, price = float(parts[0]), float(parts[1]), float(parts[2])
+            error = await add_weight_tier(kg_from, kg_to, price)
+            if error:
+                await message.answer(f"**{error}**", parse_mode='Markdown')
+            else:
+                await message.answer(
+                    f"✅ Диапазон бо муваффақият илова шуд:\n**{kg_from}-{kg_to} кг → {price} $/кг**",
+                    parse_mode='Markdown'
+                )
+        except ValueError:
+            await message.answer(
+                "❌ Формат нодуруст!\n\nВорид кунед: `аз_кг то_кг нарх`\nМисол: `1 10 2.2`",
+                parse_mode='Markdown'
+            )
+
+    # Always refresh tiers list
+    tiers = await get_weight_tiers()
+    msg = "⚖️ **Диапазонҳои нархи кг:**\n\n"
+    keyboard_btns = []
+    if tiers:
+        for t in tiers:
+            msg += f"🔸 {t['kg_from']}-{t['kg_to']} кг → **{t['price_per_kg']} $/кг**\n"
+            keyboard_btns.append([KeyboardButton(text=f"❌ Ҳазфи #{t['id']}: {t['kg_from']}-{t['kg_to']}кг")])
+    else:
+        msg += "_Диапазон илова нашудааст._"
+    msg += "\n\n➡️ Иловаи диапазон: ворид кунед `аз_кг то_кг нарх`\nМисол: `1 10 2.2`"
+    keyboard_btns.append([KeyboardButton(text="⬅️ Ба ақиб")])
+    await message.answer(msg, parse_mode='Markdown', reply_markup=ReplyKeyboardMarkup(keyboard=keyboard_btns, resize_keyboard=True))
+
+
+@router.message(AdminStates.ADD_KG_TIER)
+async def add_kg_tier_handler(message: Message, state: FSMContext):
+    text = message.text
+    if "Ба ақиб" in text:
+        await state.set_state(AdminStates.MANAGE_KG_TIERS)
+        return await manage_kg_tiers_handler(message, state)
+
+    from cargo_bot.database import add_weight_tier
+    try:
+        parts = text.strip().split()
+        if len(parts) != 3:
+            raise ValueError("Need 3 values")
+        kg_from, kg_to, price = float(parts[0]), float(parts[1]), float(parts[2])
+        error = await add_weight_tier(kg_from, kg_to, price)
+        if error:
+            await message.answer(f"**{error}**\n\nЛутфан дубора ворид кунед:", parse_mode='Markdown')
+            return
+        await message.answer(
+            f"✅ Диапазон бо муваффақият илова шуд:\n**{kg_from}-{kg_to} кг → {price} $/кг**",
+            parse_mode='Markdown'
+        )
+        await state.set_state(AdminStates.MANAGE_KG_TIERS)
+        return await manage_kg_tiers_handler(message, state)
+    except ValueError:
+        await message.answer(
+            "❌ Формат нодуруст!\n\nЛутфан чунин ворид кунед:\n`аз_кг то_кг нарх`\nМисол: `1 10 2.2`",
+            parse_mode='Markdown'
+        )
+
+
 async def main():
-    init_db()
+    await init_db()
     dp.include_router(router)
     await dp.start_polling(admin_bot)
 

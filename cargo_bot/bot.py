@@ -1,12 +1,10 @@
 import logging
 import re
 import asyncio
-from typing import Dict, List, Tuple
-from functools import wraps
-import time
+from typing import List, Tuple
 
 from aiogram import Bot, Dispatcher, Router, F
-from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, Update
+from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.filters import CommandStart, Command
@@ -14,6 +12,12 @@ from aiogram.exceptions import TelegramAPIError
 
 from cargo_bot.config import TELEGRAM_TOKEN, WEBAPP_URL, SUPPORT_TELEGRAM, SUPPORT_PHONE
 from cargo_bot.database import get_db_connection, init_db, get_mandatory_channels
+from cargo_bot.texts import get_text, get_internal_status, get_display_status, STATUS_MAPPING
+from cargo_bot.keyboards import (
+    get_keyboard, get_language_keyboard, get_contact_keyboard,
+    get_tracking_status_keyboard, get_calc_type_keyboard,
+    get_warehouse_keyboard, get_back_keyboard
+)
 
 # Enable logging
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -23,7 +27,7 @@ bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 router = Router()
 
-USER_LAST_REQUEST: Dict[int, float] = {}
+
 
 class UserStates(StatesGroup):
     LANGUAGE = State()
@@ -42,46 +46,9 @@ class UserStates(StatesGroup):
     SELECT_WAREHOUSE = State()
     FILTER_TRACKING = State()
 
-STATUS_MAPPING = {
-    'pending': {'tj': '🕒 БОР ДАР СКЛАД ҚАБУЛ НАШУДААСТ', 'ru': '�� ОЖИДАЕТСЯ НА СКЛАДЕ'},
-    'in_china': {'tj': '��🇳 БОР ДАР СКЛАДИ ХИТОЙ', 'ru': '🇨🇳 ГРУЗ НА СКЛАДЕ В КИТАЕ'},
-    'in_transit': {'tj': '🚚 ДАР РОҲИ ХИТОЙ ТОҶИКИСТОН', 'ru': '🚚 В ПУТИ КИТАЙ - ТАДЖИКИСТАН'},
-    'arrived': {'tj': '🏢 БОРАТОНРО ОМАДА ГИРЕД', 'ru': '🏢 ЗАБЕРИТЕ ВАШ ГРУЗ'},
-    'delivered': {'tj': '✅ БОР СУПОРИДА ШУД', 'ru': '✅ ГРУЗ ВЫДАН'}
-}
-
-def get_internal_status(db_status):
-    if db_status in ('Ожидается', 'БОР ДАР СКЛАД ҚАБУЛ НАШУДААСТ', 'pending'): return 'pending'
-    if db_status in ('Received in China', 'in_china'): return 'in_china'
-    if db_status in ('ДАР РОҲИ ХИТОЙ ТОҶИКИСТОН', 'in_transit'): return 'in_transit'
-    if db_status in ('БОРАТОНРО ОМАДА ГИРЕД', 'arrived'): return 'arrived'
-    if db_status in ('БОР СУПОРИДА ШУД', 'delivered'): return 'delivered'
-    return db_status
-
-def get_display_status(db_status, lang):
-    internal = get_internal_status(db_status)
-    if internal in STATUS_MAPPING:
-        return STATUS_MAPPING[internal].get(lang, STATUS_MAPPING[internal]['ru'])
-    return db_status
-
-def get_keyboard(lang: str) -> ReplyKeyboardMarkup:
-    if lang == 'tj':
-        return ReplyKeyboardMarkup(keyboard=[
-            [KeyboardButton(text="📦 Трек-кодҳои ман"), KeyboardButton(text="➕ Иловаи трек-код")],
-            [KeyboardButton(text="🔍 Санҷиши трек-код"), KeyboardButton(text="🚚 Фармоиш")],
-            [KeyboardButton(text="🧮 Ҳисобкунак"), KeyboardButton(text="📍 Суроғаҳо")],
-            [KeyboardButton(text="💬 Тамос бо мо"), KeyboardButton(text="⚙️ Танзимот")]
-        ], resize_keyboard=True)
-    else:  # Default to 'ru'
-        return ReplyKeyboardMarkup(keyboard=[
-            [KeyboardButton(text="📦 Мои трек-коды"), KeyboardButton(text="➕ Добавить трек-код")],
-            [KeyboardButton(text="🔍 Проверить статус"), KeyboardButton(text="🚚 Заказать доставку")],
-            [KeyboardButton(text="🧮 Калькулятор"), KeyboardButton(text="📍 Адреса складов")],
-            [KeyboardButton(text="💬 Поддержка"), KeyboardButton(text="⚙️ Профиль")]
-        ], resize_keyboard=True)
 
 async def is_user_subscribed(user_id: int) -> Tuple[bool, List[dict]]:
-    channels = get_mandatory_channels()
+    channels = await get_mandatory_channels()
     if not channels:
         return True, []
     
@@ -125,11 +92,10 @@ async def start_cmd(message: Message, state: FSMContext):
         await state.set_state(UserStates.CHECK_SUBSCRIPTION)
         return
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT language, name, phone FROM users WHERE telegram_id = ?", (user.id,))
-    row = cursor.fetchone()
-    conn.close()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("SELECT language, name, phone FROM users WHERE telegram_id = ?", (user.id,))
+    row = await cursor.fetchone()
 
     if row and row['language'] and row['name'] and row['phone']:
         await state.update_data(lang=row['language'])
@@ -173,16 +139,15 @@ async def set_language(message: Message, state: FSMContext):
     await state.update_data(lang=lang)
     
     user = message.from_user
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
     
     user_code = f"VT-{user.id}"
-    cursor.execute("INSERT OR IGNORE INTO users (telegram_id, name, language, user_code) VALUES (?, ?, ?, ?)",
+    await cursor.execute("INSERT OR IGNORE INTO users (telegram_id, name, language, user_code) VALUES (?, ?, ?, ?)",
                    (user.id, user.full_name, lang, user_code))
-    cursor.execute("UPDATE users SET language = ? WHERE telegram_id = ?", (lang, user.id))
+    await cursor.execute("UPDATE users SET language = ? WHERE telegram_id = ?", (lang, user.id))
     
-    conn.commit()
-    conn.close()
+    await conn.commit()
 
     welcome_msg = "Шумо забони тоҷикиро интихоб кардед. Лутфан номи худро бо ҳуруфи лотинӣ ворид кунед:" if lang == 'tj' else "Вы выбрали русский язык. Пожалуйста, введите ваше имя латинскими буквами:"
     from aiogram.types import ReplyKeyboardRemove
@@ -205,11 +170,10 @@ async def get_name_handler(message: Message, state: FSMContext):
         return
 
     user = message.from_user
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET name = ? WHERE telegram_id = ?", (name, user.id))
-    conn.commit()
-    conn.close()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("UPDATE users SET name = ? WHERE telegram_id = ?", (name, user.id))
+    await conn.commit()
 
     if lang == 'tj':
         msg = "Раҳмат! Акнун рақами телефони худро фиристед ё ворид кунед:"
@@ -233,18 +197,17 @@ async def get_phone_handler(message: Message, state: FSMContext):
     else:
         phone = message.text
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET phone = ? WHERE telegram_id = ?", (phone, user.id))
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("UPDATE users SET phone = ? WHERE telegram_id = ?", (phone, user.id))
     
-    cursor.execute("SELECT id, user_code FROM users WHERE telegram_id = ?", (user.id,))
-    row = cursor.fetchone()
+    await cursor.execute("SELECT id, user_code FROM users WHERE telegram_id = ?", (user.id,))
+    row = await cursor.fetchone()
     if row and not row['user_code']:
         user_code = f"VT-{1000 + row['id']}"
-        cursor.execute("UPDATE users SET user_code = ? WHERE telegram_id = ?", (user_code, user.id))
+        await cursor.execute("UPDATE users SET user_code = ? WHERE telegram_id = ?", (user_code, user.id))
     
-    conn.commit()
-    conn.close()
+    await conn.commit()
 
     msg = "Бақайдгирӣ бо муваффақият анҷом ёфт!" if lang == 'tj' else "Регистрация успешно завершена!"
     await message.answer(msg, reply_markup=get_keyboard(lang))
@@ -291,7 +254,7 @@ async def main_menu_handler(message: Message, state: FSMContext):
 
     elif "Фармоиш" in text or "Заказать доставку" in text:
         from cargo_bot.database import get_setting
-        support_telegram = get_setting('support_telegram', SUPPORT_TELEGRAM)
+        support_telegram = await get_setting('support_telegram', SUPPORT_TELEGRAM)
         msg = f"Барои фармоиш ба оператор муроҷиат кунед: {support_telegram}" if lang == 'tj' else f"Для заказа свяжитесь с оператором: {support_telegram}"
         await message.answer(msg)
 
@@ -316,8 +279,8 @@ async def main_menu_handler(message: Message, state: FSMContext):
 
     elif "Тамос бо мо" in text or "Поддержка" in text:
         from cargo_bot.database import get_setting
-        support_phone = get_setting('support_phone', SUPPORT_PHONE)
-        support_telegram = get_setting('support_telegram', SUPPORT_TELEGRAM)
+        support_phone = await get_setting('support_phone', SUPPORT_PHONE)
+        support_telegram = await get_setting('support_telegram', SUPPORT_TELEGRAM)
         msg = f"📞 Телефон: {support_phone}\n💬 Telegram: {support_telegram}"
         await message.answer(msg)
 
@@ -343,17 +306,17 @@ async def add_tracking_handler(message: Message, state: FSMContext):
         await message.answer(msg)
         return
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
     status_responses = []
     
     for code in codes:
-        cursor.execute("SELECT id, user_id, status FROM tracking_codes WHERE tracking_code = ?", (code,))
-        row = cursor.fetchone()
+        await cursor.execute("SELECT id, user_id, status FROM tracking_codes WHERE tracking_code = ?", (code,))
+        row = await cursor.fetchone()
         
         if row:
             if row['user_id'] == 0:
-                cursor.execute("UPDATE tracking_codes SET user_id = ? WHERE id = ?", (user_id, row['id']))
+                await cursor.execute("UPDATE tracking_codes SET user_id = ? WHERE id = ?", (user_id, row['id']))
                 db_status = row['status']
             elif row['user_id'] == user_id:
                 db_status = row['status']
@@ -361,14 +324,13 @@ async def add_tracking_handler(message: Message, state: FSMContext):
                 status_responses.append(f"❌ {code}: " + ("Аллакай ба қайд гирифта шудааст!" if lang == 'tj' else "Уже зарегистрирован!"))
                 continue
         else:
-            cursor.execute("INSERT INTO tracking_codes (user_id, tracking_code, status) VALUES (?, ?, ?)", (user_id, code, "pending"))
+            await cursor.execute("INSERT INTO tracking_codes (user_id, tracking_code, status) VALUES (?, ?, ?)", (user_id, code, "pending"))
             db_status = "pending"
             
         display_status = get_display_status(db_status, lang)
         status_responses.append(f"🔸 {code} - {display_status}")
         
-    conn.commit()
-    conn.close()
+    await conn.commit()
     
     header = "📦 Натиҷаи иловакунии трек-кодҳо:\n\n" if lang == 'tj' else "📦 Результат добавления трек-кодов:\n\n"
     msg = header + "\n".join(status_responses)
@@ -395,11 +357,10 @@ async def filter_tracking_handler(message: Message, state: FSMContext):
             break
 
     if search_status:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT tracking_code, status FROM tracking_codes WHERE user_id = ?", (user_id,))
-        codes = cursor.fetchall()
-        conn.close()
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
+        await cursor.execute("SELECT tracking_code, status FROM tracking_codes WHERE user_id = ?", (user_id,))
+        codes = await cursor.fetchall()
 
         filtered_codes = [r['tracking_code'] for r in codes if get_internal_status(r['status']) == search_status]
 
@@ -422,11 +383,10 @@ async def check_tracking_handler(message: Message, state: FSMContext):
     data = await state.get_data()
     lang = data.get('lang', 'ru')
     
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT status FROM tracking_codes WHERE tracking_code = ?", (code,))
-    row = cursor.fetchone()
-    conn.close()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("SELECT status FROM tracking_codes WHERE tracking_code = ?", (code,))
+    row = await cursor.fetchone()
     
     if row:
         display_status = get_display_status(row['status'], lang)
@@ -465,8 +425,7 @@ async def calc_kg_handler(message: Message, state: FSMContext):
     text = message.text
     data = await state.get_data()
     lang = data.get('lang', 'ru')
-    from cargo_bot.database import get_setting
-    PRICE_PER_KG = float(get_setting('price_per_kg', 25))
+    from cargo_bot.database import get_setting, get_price_for_weight, get_weight_tiers
 
     if "Ба ақиб" in text or "Назад" in text:
         keyboard = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⚖️ Кг"), KeyboardButton(text="📦 Куб")], [KeyboardButton(text="⬅️ Ба ақиб" if lang == 'tj' else "⬅️ Назад")]], resize_keyboard=True)
@@ -477,19 +436,42 @@ async def calc_kg_handler(message: Message, state: FSMContext):
 
     try:
         weight = float(text.replace(',', '.'))
-        total = weight * PRICE_PER_KG
+        if weight <= 0:
+            raise ValueError("Weight must be positive")
+
+        # Try tiered pricing first
+        price_per_kg, tier = await get_price_for_weight(weight)
+        if price_per_kg is None:
+            price_per_kg = float(await get_setting('price_per_kg', 25))
+            tier_info = f"{price_per_kg} $ /кг"
+        else:
+            tier_info = f"{price_per_kg} $ /кг  ({tier['kg_from']}-{tier['kg_to']} кг)"
+
+        total = weight * price_per_kg
+
+        # Build tiers legend to show at bottom
+        tiers = await get_weight_tiers()
+        tiers_text = ""
+        if tiers:
+            tiers_lines = [f"  {t['kg_from']}-{t['kg_to']} кг → {t['price_per_kg']} $/кг" for t in tiers]
+            header = "\n\n📋 _Нархҳои кило:_\n" if lang == 'tj' else "\n\n📋 _Тарифная сетка:_\n"
+            tiers_text = header + "\n".join(tiers_lines)
+
         if lang == 'tj':
             msg = (f"⚖️ **Ҳисоб аз рӯи вазн:**\n\n"
                    f"Вазн: {weight} кг\n"
-                   f"Нарх: {PRICE_PER_KG} $ /кг\n\n"
-                   f"**Ҷамъ: {total:.2f} $**\n\n"
+                   f"Нарх: {tier_info}\n\n"
+                   f"**Ҷамъ: {total:.2f} $**"
+                   f"{tiers_text}\n\n"
                    f"💡 _Нарх бо доллар фақат барои нишон додан аст. Пардохт танҳо бо сомонӣ бо курси ҳамонрӯза супорида мешавад._")
         else:
             msg = (f"⚖️ **Расчет по весу:**\n\n"
                    f"Вес: {weight} кг\n"
-                   f"Цена: {PRICE_PER_KG} $ /кг\n\n"
-                   f"**Итого: {total:.2f} $**\n\n"
+                   f"Цена: {tier_info}\n\n"
+                   f"**Итого: {total:.2f} $**"
+                   f"{tiers_text}\n\n"
                    f"💡 _Цена в долларах — только для информации. Оплата производится только в сомони по курсу дня._")
+
         await message.answer(msg, reply_markup=get_keyboard(lang), parse_mode='Markdown')
         await state.set_state(UserStates.MAIN_MENU)
     except ValueError:
@@ -551,7 +533,7 @@ async def calc_v_height_handler(message: Message, state: FSMContext):
     btn_back = KeyboardButton(text="⬅️ Ба ақиб" if lang == 'tj' else "⬅️ Назад")
     
     from cargo_bot.database import get_setting
-    PRICE_PER_CUBE = float(get_setting('price_per_cube', 2500))
+    PRICE_PER_CUBE = float(await get_setting('price_per_cube', 2500))
 
     if "Ба ақиб" in text or "Назад" in text:
         msg = "Лутфан паҳнои (ширина) борро ворид кунед (бо см):" if lang == 'tj' else "Пожалуйста, введите ширину груза (в см):"
@@ -595,11 +577,10 @@ async def change_language_handler(message: Message, state: FSMContext):
     await state.update_data(lang=lang)
     
     user = message.from_user
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET language = ? WHERE telegram_id = ?", (lang, user.id))
-    conn.commit()
-    conn.close()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("UPDATE users SET language = ? WHERE telegram_id = ?", (lang, user.id))
+    await conn.commit()
 
     msg = "Забон иваз шуд!" if lang == 'tj' else "Язык изменен!"
     await message.answer(msg, reply_markup=get_keyboard(lang))
@@ -626,18 +607,29 @@ async def select_warehouse_handler(message: Message, state: FSMContext):
         return
 
     from cargo_bot.database import get_addresses
-    addresses = get_addresses(country_filter) if country_filter else []
+    addresses = await get_addresses(country_filter) if country_filter else []
 
     if not addresses:
         msg = "Ҳоло суроғаҳо илова нашудаанд." if lang == 'tj' else "Адреса пока не добавлены."
         await message.answer(msg)
     else:
+        # Fetch user phone and user_code from DB
+        conn = await get_db_connection()
+        async with conn.execute("SELECT phone, user_code FROM users WHERE telegram_id = ?", (user.id,)) as cursor:
+            user_row = await cursor.fetchone()
+        user_phone = user_row['phone'] if user_row and user_row['phone'] else ""
+        db_user_code = user_row['user_code'] if user_row and user_row['user_code'] else user_code
+
         for addr in addresses:
-            formatted_address = addr['full_address']
-            if addr['country'] == "Китай":
-                formatted_address += f" {user_code}"
-            
             city = addr['city']
+            if addr['country'] == "Китай":
+                formatted_address = (
+                    f"收货人: {db_user_code}\n"
+                    f"{addr['full_address']}+{db_user_code}+{user_phone}"
+                )
+            else:
+                formatted_address = addr['full_address']
+
             msg = f"📍 **{city}**:\n\n`{formatted_address}`"
             await message.answer(msg, parse_mode='Markdown')
     
@@ -645,7 +637,7 @@ async def select_warehouse_handler(message: Message, state: FSMContext):
     await state.set_state(UserStates.MAIN_MENU)
 
 async def main():
-    init_db()
+    await init_db()
     dp.include_router(router)
     # Start polling
     await dp.start_polling(bot)

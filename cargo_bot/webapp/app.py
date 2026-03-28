@@ -12,13 +12,12 @@ def dashboard():
     return render_template('dashboard.html')
 
 @app.route('/tracking')
-def tracking():
+async def tracking():
     user_id = request.args.get('user_id')
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT tracking_code, status FROM tracking_codes WHERE user_id = ?", (user_id,))
-    codes = cursor.fetchall()
-    conn.close()
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("SELECT tracking_code, status FROM tracking_codes WHERE user_id = ?", (user_id,))
+    codes = await cursor.fetchall()
     return render_template('tracking_list.html', codes=codes)
 
 @app.route('/add_tracking', methods=['GET', 'POST'])
@@ -29,9 +28,9 @@ def add_tracking():
     return render_template('add_tracking.html')
 
 @app.route('/calculator')
-def calculator():
+async def calculator():
     from cargo_bot.database import get_setting
-    price_per_kg = get_setting('price_per_kg', PRICE_PER_KG)
+    price_per_kg = await get_setting('price_per_kg', PRICE_PER_KG)
     return render_template('calculator.html', price_per_kg=price_per_kg)
 
 @app.route('/contact')
