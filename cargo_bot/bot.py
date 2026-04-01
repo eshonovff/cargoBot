@@ -623,9 +623,11 @@ async def select_warehouse_handler(message: Message, state: FSMContext):
         for addr in addresses:
             city = addr['city']
             if addr['country'] == "Китай":
+                id_num = "".join([c for c in db_user_code if c.isdigit()])
                 formatted_address = (
-                    f"收货人: {db_user_code}\n"
-                    f"{addr['full_address']}+{db_user_code}+{user_phone}"
+                    f"收货人: VT{id_num}\n"
+                    f"手机号:19730315384\n"
+                    f"浙江省金华市义乌市福田街道荷塘区洪界三区3栋5单元一楼仓库2号门-VT{id_num}-992009886588"
                 )
             else:
                 formatted_address = addr['full_address']

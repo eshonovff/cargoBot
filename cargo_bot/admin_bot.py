@@ -892,7 +892,7 @@ async def add_address_city_handler(message: Message, state: FSMContext):
         return
         
     await state.update_data(new_address_city=text)
-    await message.answer("Лутфан матни пурраи суроғаро дохил кунед:\n\nБарои Хитой:\n收货人: VATAN\n手机号:19730315384\n浙江省... \n\n(ID-и корбар ба таври автоматикӣ дар охир илова мешавад)")
+    await message.answer("Лутфан матни пурраи суроғаро дохил кунед:\n\nБарои Хитой:\n(Метавонед ихтиёрӣ нависед, аммо ба муштарӣ формати стандартӣ бо VTID нишон дода мешавад)")
     await state.set_state(AdminStates.ADD_ADDRESS_FULL)
 
 @router.message(AdminStates.ADD_ADDRESS_FULL)
