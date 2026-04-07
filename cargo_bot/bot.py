@@ -142,10 +142,16 @@ async def set_language(message: Message, state: FSMContext):
     conn = await get_db_connection()
     cursor = await conn.cursor()
     
-    user_code = f"VT-{user.id}"
-    await cursor.execute("INSERT OR IGNORE INTO users (telegram_id, name, language, user_code) VALUES (?, ?, ?, ?)",
-                   (user.id, user.full_name, lang, user_code))
+    await cursor.execute("INSERT OR IGNORE INTO users (telegram_id, name, language) VALUES (?, ?, ?)",
+                   (user.id, user.full_name, lang))
     await cursor.execute("UPDATE users SET language = ? WHERE telegram_id = ?", (lang, user.id))
+    
+    # Generate 4-digit user code if it doesn't exist or is in the old long format
+    await cursor.execute("SELECT id, user_code FROM users WHERE telegram_id = ?", (user.id,))
+    row = await cursor.fetchone()
+    if row and (not row['user_code'] or len(row['user_code']) > 7):
+        new_code = f"VT-{1000 + row['id']}"
+        await cursor.execute("UPDATE users SET user_code = ? WHERE telegram_id = ?", (new_code, user.id))
     
     await conn.commit()
 
@@ -200,12 +206,6 @@ async def get_phone_handler(message: Message, state: FSMContext):
     conn = await get_db_connection()
     cursor = await conn.cursor()
     await cursor.execute("UPDATE users SET phone = ? WHERE telegram_id = ?", (phone, user.id))
-    
-    await cursor.execute("SELECT id, user_code FROM users WHERE telegram_id = ?", (user.id,))
-    row = await cursor.fetchone()
-    if row and not row['user_code']:
-        user_code = f"VT-{1000 + row['id']}"
-        await cursor.execute("UPDATE users SET user_code = ? WHERE telegram_id = ?", (user_code, user.id))
     
     await conn.commit()
 
@@ -623,11 +623,15 @@ async def select_warehouse_handler(message: Message, state: FSMContext):
         for addr in addresses:
             city = addr['city']
             if addr['country'] == "Китай":
+                # Ensure we have a 4-digit code (extract digits from VT-XXXX)
                 id_num = "".join([c for c in db_user_code if c.isdigit()])
+                if len(id_num) > 4: # Fallback if migration missed something, though 1000+id is usually 4 digits
+                    id_num = id_num[-4:]
+                
                 formatted_address = (
                     f"收货人: VT{id_num}\n"
-                    f"手机号:19730315384\n"
-                    f"浙江省金华市义乌市福田街道荷塘区洪界三区3栋5单元一楼仓库2号门-VT{id_num}-992009886588"
+                    f"手机号: 19730315384\n"
+                    f"浙江省金华市义乌市福田街道荷塘区洪界三区3栋5单元一楼仓库2号门-VT{id_num}-{user_phone}"
                 )
             else:
                 formatted_address = addr['full_address']

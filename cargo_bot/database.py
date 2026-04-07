@@ -83,6 +83,14 @@ async def init_db():
     await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('support_telegram', str(SUPPORT_TELEGRAM)))
     await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('support_phone', str(SUPPORT_PHONE)))
 
+    # Migration for user_codes (long TG IDs replaced with 4-digit based on record ID)
+    await conn.execute("""
+        UPDATE users 
+        SET user_code = 'VT-' || (1000 + id) 
+        WHERE user_code LIKE 'VT-%' 
+        AND LENGTH(user_code) > 7
+    """)
+
     await conn.commit()
 
 async def get_setting(key, default=None):
