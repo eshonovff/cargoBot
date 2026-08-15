@@ -1,16 +1,43 @@
-import aiosqlite
-import os
-from cargo_bot.config import DATABASE_PATH, PRICE_PER_KG, PRICE_PER_CUBE, SUPPORT_TELEGRAM, SUPPORT_PHONE
+import asyncio
 
-_db_pool = None
+import aiosqlite
+
+from cargo_bot.config import (
+    DATABASE_PATH, PRICE_PER_KG, PRICE_PER_CUBE,
+    SUPPORT_TELEGRAM, SUPPORT_PHONE, ADMIN_IDS
+)
+
+# Default template for the China warehouse address shown to customers.
+# Placeholders: {code} — customer code digits (e.g. 1005), {phone} — customer phone.
+DEFAULT_CHINA_ADDRESS_TEMPLATE = (
+    "收货人: VT{code}\n"
+    "手机号: 19730315384\n"
+    "浙江省金华市义乌市福田街道荷塘区洪界三区3栋5单元一楼仓库2号门-VT{code}-{phone}"
+)
+
+_db_conn = None
+_db_lock = asyncio.Lock()
 
 async def get_db_connection():
-    global _db_pool
-    if _db_pool is None:
-        _db_pool = await aiosqlite.connect(DATABASE_PATH)
-        _db_pool.row_factory = aiosqlite.Row
-        await _db_pool.execute("PRAGMA journal_mode=WAL;")
-    return _db_pool
+    global _db_conn
+    if _db_conn is None:
+        async with _db_lock:
+            if _db_conn is None:
+                conn = await aiosqlite.connect(DATABASE_PATH)
+                conn.row_factory = aiosqlite.Row
+                await conn.execute("PRAGMA journal_mode=WAL;")
+                _db_conn = conn
+    return _db_conn
+
+async def close_db():
+    """Close the shared connection (call on shutdown)."""
+    global _db_conn
+    if _db_conn is not None:
+        try:
+            await _db_conn.commit()
+            await _db_conn.close()
+        finally:
+            _db_conn = None
 
 async def init_db():
     conn = await get_db_connection()
@@ -31,7 +58,7 @@ async def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
         tracking_code TEXT NOT NULL,
-        status TEXT DEFAULT 'Ожидается',
+        status TEXT DEFAULT 'pending',
         FOREIGN KEY (user_id) REFERENCES users (telegram_id)
     )
     ''')
@@ -64,10 +91,16 @@ async def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         country TEXT NOT NULL,
         city TEXT NOT NULL,
-        full_address TEXT NOT NULL
+        full_address TEXT NOT NULL,
+        destination_city TEXT
     )
     ''')
 
+    # Migration: add destination_city to addresses created before this column existed
+    async with conn.execute("PRAGMA table_info(addresses)") as cursor:
+        address_columns = [row['name'] for row in await cursor.fetchall()]
+    if 'destination_city' not in address_columns:
+        await conn.execute("ALTER TABLE addresses ADD COLUMN destination_city TEXT")
 
     await conn.execute('''
     CREATE TABLE IF NOT EXISTS weight_price_tiers (
@@ -82,14 +115,47 @@ async def init_db():
     await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('price_per_cube', str(PRICE_PER_CUBE)))
     await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('support_telegram', str(SUPPORT_TELEGRAM)))
     await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('support_phone', str(SUPPORT_PHONE)))
+    await conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ('china_address_template', DEFAULT_CHINA_ADDRESS_TEMPLATE))
+
+    # Bootstrap admins from the ADMIN_IDS env variable
+    for admin_id in ADMIN_IDS:
+        await conn.execute("INSERT OR IGNORE INTO admins (telegram_id, username) VALUES (?, ?)", (admin_id, None))
 
     # Migration for user_codes (long TG IDs replaced with 4-digit based on record ID)
     await conn.execute("""
-        UPDATE users 
-        SET user_code = 'VT-' || (1000 + id) 
-        WHERE user_code LIKE 'VT-%' 
+        UPDATE users
+        SET user_code = 'VT-' || (1000 + id)
+        WHERE user_code LIKE 'VT-%'
         AND LENGTH(user_code) > 7
     """)
+
+    # Migration: normalize legacy free-text statuses to internal keys
+    legacy_status_map = {
+        'Ожидается': 'pending',
+        'БОР ДАР СКЛАД ҚАБУЛ НАШУДААСТ': 'pending',
+        'Received in China': 'in_china',
+        'ДАР РОҲИ ХИТОЙ ТОҶИКИСТОН': 'in_transit',
+        'БОРАТОНРО ОМАДА ГИРЕД': 'arrived',
+        'БОР СУПОРИДА ШУД': 'delivered',
+    }
+    for legacy, internal in legacy_status_map.items():
+        await conn.execute("UPDATE tracking_codes SET status = ? WHERE status = ?", (internal, legacy))
+
+    # Migration: drop duplicate tracking codes (keep the assigned row, then the oldest)
+    await conn.execute("""
+        DELETE FROM tracking_codes WHERE id NOT IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY tracking_code
+                    ORDER BY (user_id = 0), id
+                ) AS rn
+                FROM tracking_codes
+            ) WHERE rn = 1
+        )
+    """)
+
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tracking_code ON tracking_codes (tracking_code)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_tracking_user ON tracking_codes (user_id)")
 
     await conn.commit()
 
@@ -154,31 +220,84 @@ async def get_mandatory_channels():
         rows = await cursor.fetchall()
     return rows
 
-async def add_address(country, city, full_address):
-    """Add a new delivery address."""
+async def add_address(country, city, full_address, destination_city=None):
+    """Add a new delivery address. destination_city is the Tajikistan city a China warehouse ships to."""
     conn = await get_db_connection()
     await conn.execute(
-        "INSERT INTO addresses (country, city, full_address) VALUES (?, ?, ?)",
-        (country, city, full_address)
+        "INSERT INTO addresses (country, city, full_address, destination_city) VALUES (?, ?, ?, ?)",
+        (country, city, full_address, destination_city)
     )
     await conn.commit()
 
-async def get_addresses(country=None):
-    """Get all addresses, optionally filtered by country."""
+async def get_addresses(country=None, destination_city=None):
+    """Get all addresses, optionally filtered by country and/or destination_city."""
     conn = await get_db_connection()
+    query = "SELECT id, country, city, full_address, destination_city FROM addresses"
+    conditions = []
+    params = []
     if country:
-        async with conn.execute("SELECT id, country, city, full_address FROM addresses WHERE country = ?", (country,)) as cursor:
-            rows = await cursor.fetchall()
-    else:
-        async with conn.execute("SELECT id, country, city, full_address FROM addresses") as cursor:
-            rows = await cursor.fetchall()
+        conditions.append("country = ?")
+        params.append(country)
+    if destination_city:
+        conditions.append("destination_city = ?")
+        params.append(destination_city)
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    async with conn.execute(query, params) as cursor:
+        rows = await cursor.fetchall()
     return rows
+
+async def get_china_destinations():
+    """Get the distinct Tajikistan destination cities that have at least one China warehouse address."""
+    conn = await get_db_connection()
+    async with conn.execute(
+        "SELECT DISTINCT destination_city FROM addresses "
+        "WHERE country = 'Китай' AND destination_city IS NOT NULL AND destination_city != '' "
+        "ORDER BY destination_city"
+    ) as cursor:
+        rows = await cursor.fetchall()
+    return [row['destination_city'] for row in rows]
+
+async def update_address_destination(address_id, destination_city):
+    """Set/update the destination_city of an existing address (e.g. legacy rows without one)."""
+    conn = await get_db_connection()
+    await conn.execute("UPDATE addresses SET destination_city = ? WHERE id = ?", (destination_city, address_id))
+    await conn.commit()
 
 async def delete_address(address_id):
     """Delete an address by ID."""
     conn = await get_db_connection()
     await conn.execute("DELETE FROM addresses WHERE id = ?", (address_id,))
     await conn.commit()
+
+
+async def get_user(telegram_id):
+    """Get a user row by telegram_id."""
+    conn = await get_db_connection()
+    async with conn.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,)) as cursor:
+        row = await cursor.fetchone()
+    return row
+
+async def get_user_language(telegram_id, default='ru'):
+    """Get the stored language of a user (survives bot restarts, unlike FSM data)."""
+    row = await get_user(telegram_id)
+    if row and row['language']:
+        return row['language']
+    return default
+
+async def ensure_user_code(telegram_id):
+    """Return the canonical VT-XXXX code for a user, generating it if missing."""
+    conn = await get_db_connection()
+    async with conn.execute("SELECT id, user_code FROM users WHERE telegram_id = ?", (telegram_id,)) as cursor:
+        row = await cursor.fetchone()
+    if row is None:
+        return None
+    code = row['user_code']
+    if not code or len(code) > 7:
+        code = "VT-{}".format(1000 + row['id'])
+        await conn.execute("UPDATE users SET user_code = ? WHERE telegram_id = ?", (code, telegram_id))
+        await conn.commit()
+    return code
 
 
 async def get_weight_tiers():
@@ -191,6 +310,8 @@ async def get_weight_tiers():
 async def add_weight_tier(kg_from: float, kg_to: float, price: float) -> str:
     """Add a weight price tier. Returns error message or None on success."""
     conn = await get_db_connection()
+    if kg_from >= kg_to:
+        return "Хатогӣ: Аз чанд кг бояд камтар аз то чанд кг бошад!"
     # Check for overlap with existing tiers
     async with conn.execute(
         "SELECT id, kg_from, kg_to FROM weight_price_tiers WHERE NOT (kg_to < ? OR kg_from > ?)",
@@ -199,8 +320,6 @@ async def add_weight_tier(kg_from: float, kg_to: float, price: float) -> str:
         overlap = await cursor.fetchone()
     if overlap:
         return f"Хатогӣ: Диапазон {kg_from}-{kg_to} кг бо диапазони мавҷуда {overlap['kg_from']}-{overlap['kg_to']} кг якхела мешавад!"
-    if kg_from >= kg_to:
-        return "Хатогӣ: Аз чанд кг бояд камтар аз то чанд кг бошад!"
     await conn.execute(
         "INSERT INTO weight_price_tiers (kg_from, kg_to, price_per_kg) VALUES (?, ?, ?)",
         (kg_from, kg_to, price)
@@ -227,6 +346,9 @@ async def get_price_for_weight(weight: float):
     return None, None
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.run(init_db())
+    async def _main():
+        await init_db()
+        await close_db()
+
+    asyncio.run(_main())
     print("Database initialized.")

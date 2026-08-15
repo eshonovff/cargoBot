@@ -54,5 +54,10 @@ def get_warehouse_keyboard(lang: str) -> ReplyKeyboardMarkup:
         [KeyboardButton(text=get_text('btn_back', lang))]
     ], resize_keyboard=True)
 
+def get_china_destination_keyboard(cities, lang: str) -> ReplyKeyboardMarkup:
+    rows = [[KeyboardButton(text=city)] for city in cities]
+    rows.append([KeyboardButton(text=get_text('btn_back', lang))])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
 def get_back_keyboard(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=get_text('btn_back', lang))]], resize_keyboard=True)

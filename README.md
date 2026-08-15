@@ -1,44 +1,61 @@
-# Telegram Cargo Bot & WebApp
+# VATAN CARGO — Telegram Bots
 
-This project provides a comprehensive cargo delivery management system.
+Two Telegram bots for cargo delivery management, sharing one SQLite database:
 
-## Setup Instructions
+- **Client bot** (`cargo_bot/bot.py`) — registration, tracking codes, price
+  calculator, warehouse addresses, mandatory channel subscription.
+- **Admin bot** (`cargo_bot/admin_bot.py`) — customer search/export, tracking
+  status pipeline (with customer notifications), broadcasts, prices/tiers,
+  channels, addresses, admin management.
+
+## Setup
 
 ### 1. Requirements
-Ensure you have Python 3.10+ installed.
+Python 3.9+.
 
-### 2. Install Dependencies
+### 2. Install dependencies
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
 ### 3. Configuration
-Edit `config.py`:
-- `TELEGRAM_TOKEN`: Insert your bot token from @BotFather.
-- `WEBAPP_URL`: The URL where your WebApp is hosted (for local testing, use services like Ngrok or LocalTunnel).
-
-### 4. Initialize Database
-The database is automatically initialized when you run the bot or the webapp.
-
-### 5. Run the Telegram Bot
 ```bash
-python -m cargo_bot.bot
+cp .env.example .env
 ```
-The bot now handles the **Cargo Calculator** and **Tracking** directly in the chat!
+Fill in `.env`:
+- `TELEGRAM_TOKEN` / `ADMIN_BOT_TOKEN` — tokens from @BotFather.
+- `SUPERADMIN_ID` — **required**: your numeric Telegram ID (ask @userinfobot).
+- `ADMIN_IDS` — optional comma-separated extra admin IDs.
 
-### 6. Admin Features
-To update a cargo status manually:
+### 4. Run (from the project root)
 ```bash
-python admin_update.py <TRACKING_CODE> <NEW_STATUS>
+python -m cargo_bot.bot        # client bot
+python -m cargo_bot.admin_bot  # admin bot (separate process)
 ```
-Example:
-```bash
-python admin_update.py YT12345678 "Arrived in Dushanbe"
-```
+The database is created/migrated automatically on startup.
 
-## Project Structure
-- `bot.py`: Main bot logic and handlers.
-- `database.py`: DB schema and helper functions.
-- `webapp/app.py`: Flask server for the Mini App.
-- `webapp/templates/`: UI layouts for the Mini App.
-- `webapp/static/`: CSS and JS for modern UI.
+In production run both under a supervisor with restart-on-failure
+(systemd, PM2, Docker `restart: always`, …).
+
+### 5. Backups
+```bash
+scripts/backup_db.sh
+```
+Add it to cron (e.g. nightly). Backups land in `backups/` (gitignored).
+
+### 6. Emergency status update (CLI)
+```bash
+python -m cargo_bot.admin_update <TRACKING_CODE> <status>
+```
+Valid statuses: `pending`, `in_china`, `in_transit`, `arrived`, `delivered`.
+Prefer the admin bot for daily work.
+
+## Project structure
+- `cargo_bot/bot.py` — client bot handlers.
+- `cargo_bot/admin_bot.py` — admin bot handlers.
+- `cargo_bot/database.py` — schema, migrations, DB helpers.
+- `cargo_bot/texts.py` — all user-facing texts (tj/ru) and status mapping.
+- `cargo_bot/keyboards.py` — shared reply keyboards.
+- `cargo_bot/config.py` — configuration loaded from `.env`.

@@ -10,17 +10,17 @@ load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 ADMIN_BOT_TOKEN = os.getenv("ADMIN_BOT_TOKEN")
 
-# WebApp URL
-WEBAPP_URL = os.getenv("WEBAPP_URL", "https://your-domain.com")
-
 # Database path
 DATABASE_PATH = os.getenv("DATABASE_PATH", "database.db")
 
-# Admin IDs
-admin_ids_raw = os.getenv("ADMIN_IDS", "123456789")
+# Admin IDs (seeded into the admins table on startup)
+admin_ids_raw = os.getenv("ADMIN_IDS", "")
 ADMIN_IDS = [int(i.strip()) for i in admin_ids_raw.split(",") if i.strip()]
 
-# Superadmin Username
+# Superadmin: numeric Telegram ID is the source of truth.
+# SUPERADMIN_USERNAME is only a legacy fallback used when SUPERADMIN_ID is not set.
+superadmin_id_raw = os.getenv("SUPERADMIN_ID", "").strip()
+SUPERADMIN_ID = int(superadmin_id_raw) if superadmin_id_raw.isdigit() else None
 SUPERADMIN_USERNAME = os.getenv("SUPERADMIN_USERNAME", "eshonovFaridun")
 
 # Pricing
